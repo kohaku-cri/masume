@@ -1957,7 +1957,7 @@
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       console.error("バックアップを書き出せませんでした。", error);
-      showDialogError("#data-error", "書き出せませんでした。保存データやブラウザーの設定を確認してください。");
+      showDialogError("#data-error", "書き出せませんでした。保存データやブラウザの設定を確認してください。");
     }
   }
 
@@ -2141,7 +2141,7 @@
       } catch (restoreError) {
         console.error("削除失敗後のデータ復旧にも失敗しました。", restoreError);
       }
-      showDialogError("#delete-error", "削除できませんでした。ブラウザーの保存領域を確認してください。");
+      showDialogError("#delete-error", "削除できませんでした。ブラウザの保存領域を確認してください。");
       return;
     }
 
