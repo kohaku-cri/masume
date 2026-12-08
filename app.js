@@ -1,0 +1,2457 @@
+(() => {
+  const STORAGE_KEY = "masume-grid-v1";
+  const HISTORY_KEY = "masume-grid-history-v1";
+  const NOTICE_ACK_KEY = "masume-usage-notice-ack-v1";
+  const MAX_HISTORY = 20;
+  const MAX_HISTORY_LABEL_LENGTH = 60;
+  const MAX_UNDO_STEPS = 30;
+  const MAX_UNDO_STORAGE_CHARS = 4 * 1024 * 1024;
+  const MAX_BACKUP_SIZE = 5 * 1024 * 1024;
+  const MAX_IMPORT_DIMENSION = 1000;
+  const MAX_IMPORT_CELLS = 100000;
+  const MAX_IMPORT_MEMO_LENGTH = 500000;
+  const INITIAL_ROWS = 20;
+  const INITIAL_COLUMNS = 20;
+  const GROWTH = 10;
+  const COLOR_MARGIN = 4;
+  const CENTER_MARGIN = COLOR_MARGIN;
+  const DELETE_CONFIRMATION_TEXT = "delete all";
+  const OVERVIEW_WIDTH = 160;
+  const OVERVIEW_HEIGHT = 88;
+  const OVERVIEW_PADDING = 5;
+  const DEFAULT_CELL_SIZE = 32;
+  const MIN_CELL_SIZE = 16;
+  const MIN_SAVED_CELL_SIZE = 8;
+  const MAX_CELL_SIZE = 64;
+  const DEFAULT_COLOR = "#242522";
+  const PRESET_COLORS = [
+    { name: "黒", value: DEFAULT_COLOR },
+    { name: "赤", value: "#e45959" },
+    { name: "橙", value: "#ee8b3b" },
+    { name: "黄", value: "#f0c74a" },
+    { name: "黄緑", value: "#a7c84a" },
+    { name: "緑", value: "#62a86a" },
+    { name: "水色", value: "#38a8ae" },
+    { name: "青", value: "#5388e8" },
+    { name: "紫", value: "#8b6bd6" },
+    { name: "桃", value: "#df6a9c" },
+  ];
+  const TEXTURE_OPTIONS = [
+    { value: "solid", label: "ベタ" },
+    { value: "dots", label: "ドット" },
+    { value: "stripes", label: "斜線" },
+    { value: "grid", label: "格子" },
+    { value: "horizontal", label: "横線" },
+    { value: "vertical", label: "縦線" },
+    { value: "crosshatch", label: "交差線" },
+    { value: "checkerboard", label: "市松" },
+    { value: "diamonds", label: "ひし形" },
+    { value: "rings", label: "リング" },
+    { value: "weave", label: "織り目" },
+    { value: "waves", label: "波線" },
+  ];
+  const DEFAULT_TEXTURE = "solid";
+  const DEFAULT_PAINTED_CELL_MODE = "classic";
+  const PAINTED_CELL_MODES = new Set(["classic", "overwrite"]);
+  const TEXTURES = new Set(TEXTURE_OPTIONS.map(({ value }) => value));
+  const COLOR_HEX_PATTERN = /^#[0-9a-f]{6}$/i;
+  const HTML_ESCAPES = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  };
+
+  const gridElement = document.querySelector("#grid");
+  const gridScroll = document.querySelector("#grid-scroll");
+  const overviewCanvas = document.querySelector("#canvas-preview");
+  const overviewContext = overviewCanvas.getContext("2d");
+  const strokeSummary = document.querySelector("#stroke-summary");
+  const rectangleToggle = document.querySelector("#rectangle-toggle");
+  const rectangleSizeModeSelect = document.querySelector("#rectangle-size-mode");
+  const saveState = document.querySelector(".save-state");
+  const saveStatus = document.querySelector("#save-status");
+  const sizeDisplay = document.querySelector("#grid-size");
+  const countDisplay = document.querySelector("#filled-count");
+  const colorOptions = document.querySelector("#color-options");
+  const customColorPicker = document.querySelector("#custom-color-picker");
+  const addCustomColorButton = document.querySelector("#add-custom-color");
+  const cellSizeInput = document.querySelector("#cell-size");
+  const cellSizeValue = document.querySelector("#cell-size-value");
+  const textureMode = document.querySelector("#texture-mode");
+  const paintedCellModeSelect = document.querySelector("#painted-cell-mode");
+  const rulerToggle = document.querySelector("#ruler-toggle");
+  const notesEditor = document.querySelector("#notes-editor");
+  const notesPanel = document.querySelector("#notes-panel");
+  const notesModeHint = document.querySelector("#notes-mode-hint");
+  const markdownPreview = document.querySelector("#markdown-preview");
+  const appDialog = document.querySelector("#app-dialog");
+  const dialogTitle = document.querySelector("#dialog-title");
+  const dialogPanels = appDialog.querySelectorAll("[data-dialog-panel]");
+  const historyList = document.querySelector("#history-list");
+  const deleteConfirmInput = document.querySelector("#delete-confirm-input");
+  const confirmDeleteButton = document.querySelector("#confirm-delete");
+  const importFileInput = document.querySelector("#import-file");
+  const importFileName = document.querySelector("#import-file-name");
+  const importSummary = document.querySelector("#import-summary");
+  const confirmImportButton = document.querySelector("#confirm-import");
+  const filledCells = new Map();
+  const paintColors = new Set(PRESET_COLORS.map((color) => color.value));
+  let customColors = [];
+  let rows = INITIAL_ROWS;
+  let columns = INITIAL_COLUMNS;
+  let centerRow = Math.floor(INITIAL_ROWS / 2);
+  let centerColumn = Math.floor(INITIAL_COLUMNS / 2);
+  let cellSize = DEFAULT_CELL_SIZE;
+  let activeColor = DEFAULT_COLOR;
+  let activeTexture = DEFAULT_TEXTURE;
+  let paintedCellMode = DEFAULT_PAINTED_CELL_MODE;
+  let pendingNewHistory = false;
+  let rulerMode = false;
+  let rectangleMode = false;
+  let rectangleSizeMode = "outer";
+  let pointerStroke = null;
+  let undoSnapshot = null;
+  const undoStack = [];
+  const redoStack = [];
+  let gridPan = null;
+  let suppressClick = false;
+  let suppressScrollSave = false;
+  let pendingBackup = null;
+  let saveTimer;
+  let resizeTimer;
+  let renderedRows = 0;
+  let renderedColumns = 0;
+  let filledBounds = null;
+  let cellSizeFrame = 0;
+  let pendingCellSize = cellSize;
+  let pendingViewportPosition = null;
+  let overviewImageData = null;
+  let overviewNeedsRebuild = true;
+  let overviewContentTimer = 0;
+  let overviewFrame = 0;
+  let strokeSummaryTimer = 0;
+
+  function getFilledBounds() {
+    if (filledBounds) return filledBounds;
+    let maxRow = -1;
+    let maxColumn = -1;
+    let minRow = Infinity;
+    let minColumn = Infinity;
+    for (const coordinate of filledCells.keys()) {
+      const [row, column] = coordinate.split(",").map(Number);
+      maxRow = Math.max(maxRow, row);
+      maxColumn = Math.max(maxColumn, column);
+      minRow = Math.min(minRow, row);
+      minColumn = Math.min(minColumn, column);
+    }
+    filledBounds = {
+      minRow: maxRow === -1 ? -1 : minRow,
+      minColumn: maxColumn === -1 ? -1 : minColumn,
+      maxRow,
+      maxColumn,
+    };
+    return filledBounds;
+  }
+
+  function includeFilledCell(row, column) {
+    if (!filledBounds) return;
+    filledBounds.minRow = filledBounds.minRow < 0
+      ? row
+      : Math.min(filledBounds.minRow, row);
+    filledBounds.minColumn = filledBounds.minColumn < 0
+      ? column
+      : Math.min(filledBounds.minColumn, column);
+    filledBounds.maxRow = Math.max(filledBounds.maxRow, row);
+    filledBounds.maxColumn = Math.max(filledBounds.maxColumn, column);
+  }
+
+  function invalidateFilledBoundsIfNeeded(row, column) {
+    if (
+      filledBounds &&
+      (
+        row === filledBounds.minRow ||
+        row === filledBounds.maxRow ||
+        column === filledBounds.minColumn ||
+        column === filledBounds.maxColumn
+      )
+    ) {
+      filledBounds = null;
+    }
+  }
+
+  function updateSummary() {
+    sizeDisplay.textContent = `${rows} × ${columns}`;
+    countDisplay.textContent = String(filledCells.size);
+  }
+
+  function scheduleOverviewContentRender() {
+    overviewNeedsRebuild = true;
+    if (overviewContentTimer) return;
+    overviewContentTimer = window.setTimeout(() => {
+      overviewContentTimer = 0;
+      const image = overviewContext.createImageData(OVERVIEW_WIDTH, OVERVIEW_HEIGHT);
+      const pixels = image.data;
+      const background = [245, 247, 242];
+      for (let index = 0; index < pixels.length; index += 4) {
+        pixels[index] = background[0];
+        pixels[index + 1] = background[1];
+        pixels[index + 2] = background[2];
+        pixels[index + 3] = 255;
+      }
+
+      const innerWidth = OVERVIEW_WIDTH - OVERVIEW_PADDING * 2;
+      const innerHeight = OVERVIEW_HEIGHT - OVERVIEW_PADDING * 2;
+      const colorCache = new Map();
+      for (const [coordinate, paint] of filledCells) {
+        const [row, column] = coordinate.split(",").map(Number);
+        const x = OVERVIEW_PADDING +
+          Math.floor(((column + 0.5) / columns) * innerWidth);
+        const y = OVERVIEW_PADDING +
+          Math.floor(((row + 0.5) / rows) * innerHeight);
+        const offset = (y * OVERVIEW_WIDTH + x) * 4;
+        let rgb = colorCache.get(paint.color);
+        if (!rgb) {
+          rgb = [
+            Number.parseInt(paint.color.slice(1, 3), 16),
+            Number.parseInt(paint.color.slice(3, 5), 16),
+            Number.parseInt(paint.color.slice(5, 7), 16),
+          ];
+          colorCache.set(paint.color, rgb);
+        }
+        pixels[offset] = rgb[0];
+        pixels[offset + 1] = rgb[1];
+        pixels[offset + 2] = rgb[2];
+      }
+
+      overviewImageData = image;
+      overviewNeedsRebuild = false;
+      drawOverview();
+    }, 250);
+  }
+
+  function updateOverviewCell(row, column, paint) {
+    if (!overviewImageData || overviewNeedsRebuild) {
+      scheduleOverviewContentRender();
+      return;
+    }
+
+    if (!paint) {
+      scheduleOverviewContentRender();
+      return;
+    }
+
+    const innerWidth = OVERVIEW_WIDTH - OVERVIEW_PADDING * 2;
+    const innerHeight = OVERVIEW_HEIGHT - OVERVIEW_PADDING * 2;
+    const x = OVERVIEW_PADDING + Math.floor(((column + 0.5) / columns) * innerWidth);
+    const y = OVERVIEW_PADDING + Math.floor(((row + 0.5) / rows) * innerHeight);
+    const offset = (y * OVERVIEW_WIDTH + x) * 4;
+    overviewImageData.data[offset] = Number.parseInt(paint.color.slice(1, 3), 16);
+    overviewImageData.data[offset + 1] = Number.parseInt(paint.color.slice(3, 5), 16);
+    overviewImageData.data[offset + 2] = Number.parseInt(paint.color.slice(5, 7), 16);
+    scheduleOverviewViewportRender();
+  }
+
+  function scheduleOverviewViewportRender() {
+    if (overviewFrame) return;
+    overviewFrame = window.requestAnimationFrame(() => {
+      overviewFrame = 0;
+      drawOverview();
+    });
+  }
+
+  function drawOverview() {
+    const context = overviewContext;
+    context.clearRect(0, 0, OVERVIEW_WIDTH, OVERVIEW_HEIGHT);
+    if (overviewImageData) {
+      context.putImageData(overviewImageData, 0, 0);
+    } else {
+      context.fillStyle = "#f5f7f2";
+      context.fillRect(0, 0, OVERVIEW_WIDTH, OVERVIEW_HEIGHT);
+    }
+
+    const metrics = getGridMetrics();
+    const innerWidth = OVERVIEW_WIDTH - OVERVIEW_PADDING * 2;
+    const innerHeight = OVERVIEW_HEIGHT - OVERVIEW_PADDING * 2;
+    const cellWidth = innerWidth / columns;
+    const cellHeight = innerHeight / rows;
+    const centerX = OVERVIEW_PADDING + (centerColumn + 0.5) * cellWidth;
+    const centerY = OVERVIEW_PADDING + (centerRow + 0.5) * cellHeight;
+    context.fillStyle = "#637d46";
+    context.beginPath();
+    context.arc(centerX, centerY, 2, 0, Math.PI * 2);
+    context.fill();
+
+    const columnStep = cellSize + metrics.columnGap;
+    const rowStep = cellSize + metrics.rowGap;
+    const leftColumn = Math.max(
+      0,
+      (gridScroll.scrollLeft - metrics.paddingLeft) / columnStep,
+    );
+    const topRow = Math.max(
+      0,
+      (gridScroll.scrollTop - metrics.paddingTop) / rowStep,
+    );
+    const visibleColumns = gridScroll.clientWidth / columnStep;
+    const visibleRows = gridScroll.clientHeight / rowStep;
+    const viewportX = OVERVIEW_PADDING +
+      (Math.min(columns, leftColumn) / columns) * innerWidth;
+    const viewportY = OVERVIEW_PADDING +
+      (Math.min(rows, topRow) / rows) * innerHeight;
+    const viewportWidth = Math.min(
+      OVERVIEW_PADDING + innerWidth - viewportX,
+      Math.max(2, (visibleColumns / columns) * innerWidth),
+    );
+    const viewportHeight = Math.min(
+      OVERVIEW_PADDING + innerHeight - viewportY,
+      Math.max(2, (visibleRows / rows) * innerHeight),
+    );
+    context.strokeStyle = "rgba(35, 44, 37, 0.78)";
+    context.lineWidth = 1;
+    context.strokeRect(viewportX + 0.5, viewportY + 0.5, viewportWidth, viewportHeight);
+    context.strokeStyle = "rgba(210, 214, 205, 0.95)";
+    context.strokeRect(0.5, 0.5, OVERVIEW_WIDTH - 1, OVERVIEW_HEIGHT - 1);
+  }
+
+  function syncSettingsControls() {
+    if (cellSizeFrame) window.cancelAnimationFrame(cellSizeFrame);
+    cellSizeFrame = 0;
+    pendingCellSize = cellSize;
+    cellSizeInput.value = String(cellSize);
+    cellSizeValue.textContent = `${cellSize}px`;
+    textureMode.value = activeTexture;
+    paintedCellModeSelect.value = paintedCellMode;
+  }
+
+  function updateColorSelection() {
+    colorOptions.querySelectorAll(".color-option").forEach((option) => {
+      const selected = option.dataset.color === activeColor;
+      option.classList.toggle("is-selected", selected);
+      option.setAttribute("aria-pressed", String(selected));
+    });
+  }
+
+  function renderColorOptions() {
+    const fragment = document.createDocumentFragment();
+    const colors = [
+      ...PRESET_COLORS,
+      ...customColors.map((value) => ({ name: `任意色 ${value}`, value })),
+    ];
+
+    colors.forEach(({ name, value }) => {
+      const isCustomColor = customColors.includes(value);
+      const wrapper = isCustomColor ? document.createElement("div") : null;
+      const option = document.createElement("button");
+      const swatch = document.createElement("span");
+      if (wrapper) {
+        wrapper.className = "custom-color-option";
+        const removeButton = document.createElement("button");
+        removeButton.className = "remove-custom-color";
+        removeButton.type = "button";
+        removeButton.dataset.color = value;
+        removeButton.textContent = "×";
+        removeButton.setAttribute("aria-label", `任意色 ${value} をパレットから削除`);
+        removeButton.title = "パレットから削除";
+        wrapper.append(removeButton);
+      }
+      option.className = "color-option";
+      option.type = "button";
+      option.dataset.color = value;
+      option.setAttribute("aria-label", name);
+      option.setAttribute("title", name);
+      option.setAttribute("aria-pressed", "false");
+      swatch.className = "color-swatch";
+      swatch.style.setProperty("--paint-color", value);
+      option.append(swatch);
+      if (wrapper) {
+        wrapper.append(option);
+        fragment.append(wrapper);
+      } else {
+        fragment.append(option);
+      }
+    });
+
+    colorOptions.replaceChildren(fragment);
+    updateColorSelection();
+  }
+
+  function renderTextureOptions() {
+    const fragment = document.createDocumentFragment();
+    TEXTURE_OPTIONS.forEach(({ value, label }) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      fragment.append(option);
+    });
+    textureMode.replaceChildren(fragment);
+    textureMode.value = activeTexture;
+  }
+
+  function makeCell(row, column) {
+    const cell = document.createElement("button");
+    const paint = filledCells.get(`${row},${column}`);
+    const isFilled = paint !== undefined;
+    cell.type = "button";
+    cell.className = isFilled ? "cell is-filled" : "cell";
+    cell.dataset.row = String(row);
+    cell.dataset.column = String(column);
+    cell.setAttribute("aria-label", `${row + 1}行 ${column + 1}列`);
+    cell.setAttribute("aria-pressed", String(isFilled));
+    if (paint) {
+      cell.dataset.texture = paint.texture;
+      cell.style.setProperty("--paint-color", paint.color);
+    }
+    return cell;
+  }
+
+  function renderGrid() {
+    const fragment = document.createDocumentFragment();
+    gridElement.style.gridTemplateColumns = `repeat(${columns}, var(--cell-size))`;
+    gridElement.style.setProperty("--cell-size", `${cellSize}px`);
+
+    for (let row = 0; row < rows; row += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        fragment.append(makeCell(row, column));
+      }
+    }
+
+    gridElement.replaceChildren(fragment);
+    renderedRows = rows;
+    renderedColumns = columns;
+    updateSummary();
+    updateGridCenterMarker();
+    scheduleOverviewContentRender();
+  }
+
+  function makeCellRange(row, startColumn, endColumn) {
+    const fragment = document.createDocumentFragment();
+    for (let column = startColumn; column < endColumn; column += 1) {
+      fragment.append(makeCell(row, column));
+    }
+    return fragment;
+  }
+
+  function syncGridDimensions() {
+    const previousRows = renderedRows;
+    const previousColumns = renderedColumns;
+    if (previousRows === 0 || previousColumns === 0) {
+      renderGrid();
+      return;
+    }
+
+    gridElement.style.gridTemplateColumns = `repeat(${columns}, var(--cell-size))`;
+    gridElement.style.setProperty("--cell-size", `${cellSize}px`);
+    const retainedRows = Math.min(rows, previousRows);
+
+    for (let row = previousRows - 1; row >= rows; row -= 1) {
+      for (let column = previousColumns - 1; column >= 0; column -= 1) {
+        gridElement.children[row * previousColumns + column].remove();
+      }
+    }
+
+    if (columns < previousColumns) {
+      for (let row = retainedRows - 1; row >= 0; row -= 1) {
+        for (let column = previousColumns - 1; column >= columns; column -= 1) {
+          gridElement.children[row * previousColumns + column].remove();
+        }
+      }
+    } else if (columns > previousColumns) {
+      const firstCellsByRow = Array.from(
+        { length: retainedRows },
+        (_, row) => gridElement.children[row * previousColumns],
+      );
+      for (let row = retainedRows - 1; row >= 0; row -= 1) {
+        const nextRow = firstCellsByRow[row + 1] || null;
+        gridElement.insertBefore(
+          makeCellRange(row, previousColumns, columns),
+          nextRow,
+        );
+      }
+    }
+
+    for (let row = previousRows; row < rows; row += 1) {
+      gridElement.append(makeCellRange(row, 0, columns));
+    }
+
+    renderedRows = rows;
+    renderedColumns = columns;
+    updateSummary();
+    updateGridCenterMarker();
+    scheduleOverviewContentRender();
+  }
+
+  function shiftGridCellCoordinates(rowOffset, columnOffset) {
+    for (let index = 0; index < gridElement.children.length; index += 1) {
+      const cell = gridElement.children[index];
+      const row = Math.floor(index / renderedColumns);
+      const column = index % renderedColumns;
+      const nextRow = row + rowOffset;
+      const nextColumn = column + columnOffset;
+      cell.dataset.row = String(nextRow);
+      cell.dataset.column = String(nextColumn);
+      cell.setAttribute("aria-label", `${nextRow + 1}行 ${nextColumn + 1}列`);
+    }
+  }
+
+  function expandGrid(prependRows, prependColumns, appendRows, appendColumns) {
+    const previousRows = rows;
+    const previousColumns = columns;
+    rows += prependRows + appendRows;
+    columns += prependColumns + appendColumns;
+    centerRow += prependRows;
+    centerColumn += prependColumns;
+
+    if (
+      prependRows === 0 &&
+      prependColumns === 0
+    ) {
+      syncGridDimensions();
+      return;
+    }
+
+    shiftFilledCells(prependRows, prependColumns);
+    const rowFirstCells = Array.from(
+      { length: previousRows },
+      (_, row) => gridElement.children[row * previousColumns],
+    );
+    const rowFirstNodes = [...rowFirstCells];
+    shiftGridCellCoordinates(prependRows, prependColumns);
+    gridElement.style.gridTemplateColumns = `repeat(${columns}, var(--cell-size))`;
+    gridElement.style.setProperty("--cell-size", `${cellSize}px`);
+
+    for (let row = previousRows - 1; row >= 0; row -= 1) {
+      const shiftedRow = row + prependRows;
+      const nextRow = row + 1 < previousRows ? rowFirstNodes[row + 1] : null;
+      gridElement.insertBefore(
+        makeCellRange(shiftedRow, prependColumns + previousColumns, columns),
+        nextRow,
+      );
+      const prefix = makeCellRange(shiftedRow, 0, prependColumns);
+      const firstPrefixCell = prefix.firstChild;
+      gridElement.insertBefore(prefix, rowFirstCells[row]);
+      rowFirstNodes[row] = firstPrefixCell || rowFirstCells[row];
+    }
+
+    const firstExistingCell = rowFirstNodes[0] || null;
+    for (let row = 0; row < prependRows; row += 1) {
+      gridElement.insertBefore(makeCellRange(row, 0, columns), firstExistingCell);
+    }
+    for (let row = prependRows + previousRows; row < rows; row += 1) {
+      gridElement.append(makeCellRange(row, 0, columns));
+    }
+
+    renderedRows = rows;
+    renderedColumns = columns;
+    updateSummary();
+    updateGridCenterMarker();
+    scheduleOverviewContentRender();
+  }
+
+  function growAtBoundary(row, column) {
+    const addedRows = row >= rows - 1 ? GROWTH : 0;
+    const addedColumns = column >= columns - 1 ? GROWTH : 0;
+    if (addedRows || addedColumns) expandGrid(0, 0, addedRows, addedColumns);
+    return Boolean(addedRows || addedColumns);
+  }
+
+  function shiftFilledCells(rowOffset, columnOffset) {
+    if (rowOffset === 0 && columnOffset === 0) return;
+    const shiftedBounds = filledBounds && filledCells.size > 0
+      ? {
+          minRow: filledBounds.minRow + rowOffset,
+          minColumn: filledBounds.minColumn + columnOffset,
+          maxRow: filledBounds.maxRow + rowOffset,
+          maxColumn: filledBounds.maxColumn + columnOffset,
+        }
+      : filledBounds;
+    const shifted = Array.from(filledCells, ([coordinate, paint]) => {
+      const [row, column] = coordinate.split(",").map(Number);
+      return [`${row + rowOffset},${column + columnOffset}`, paint];
+    });
+    filledCells.clear();
+    shifted.forEach(([coordinate, paint]) => filledCells.set(coordinate, paint));
+    filledBounds = shiftedBounds;
+  }
+
+  function getGridMetrics() {
+    const style = window.getComputedStyle(gridElement);
+    return {
+      columnGap: Number.parseFloat(style.columnGap) || 0,
+      rowGap: Number.parseFloat(style.rowGap) || 0,
+      paddingLeft: Number.parseFloat(style.paddingLeft) || 0,
+      paddingRight: Number.parseFloat(style.paddingRight) || 0,
+      paddingTop: Number.parseFloat(style.paddingTop) || 0,
+      paddingBottom: Number.parseFloat(style.paddingBottom) || 0,
+    };
+  }
+
+  function updateGridCenterMarker() {
+    const metrics = getGridMetrics();
+    gridElement.style.setProperty(
+      "--grid-center-x",
+      `${metrics.paddingLeft + centerColumn * (cellSize + metrics.columnGap) + cellSize / 2}px`,
+    );
+    gridElement.style.setProperty(
+      "--grid-center-y",
+      `${metrics.paddingTop + centerRow * (cellSize + metrics.rowGap) + cellSize / 2}px`,
+    );
+  }
+
+  function planAxisExpansion(targetOffset, contentSize, viewportSize, stepSize, growth = 1) {
+    let prepend = 0;
+    let offset = targetOffset;
+    if (offset < 0) {
+      prepend = Math.ceil(-offset / (stepSize * growth)) * growth;
+      offset += prepend * stepSize;
+    }
+
+    const missingSpace = viewportSize + offset - (contentSize + prepend * stepSize);
+    const append = missingSpace > 0
+      ? Math.ceil(missingSpace / (stepSize * growth)) * growth
+      : 0;
+    return { prepend, append, offset };
+  }
+
+  function captureGridCenter() {
+    const metrics = getGridMetrics();
+    const columnStep = cellSize + metrics.columnGap;
+    const rowStep = cellSize + metrics.rowGap;
+    return {
+      column: (gridScroll.scrollLeft + gridScroll.clientWidth / 2 - metrics.paddingLeft) /
+        columnStep,
+      row: (gridScroll.scrollTop + gridScroll.clientHeight / 2 - metrics.paddingTop) /
+        rowStep,
+    };
+  }
+
+  function preserveGridCenter(center) {
+    const metrics = getGridMetrics();
+    const columnStep = cellSize + metrics.columnGap;
+    const rowStep = cellSize + metrics.rowGap;
+    const horizontal = planAxisExpansion(
+      metrics.paddingLeft + center.column * columnStep - gridScroll.clientWidth / 2,
+      gridElement.getBoundingClientRect().width,
+      gridScroll.clientWidth,
+      columnStep,
+    );
+    const vertical = planAxisExpansion(
+      metrics.paddingTop + center.row * rowStep - gridScroll.clientHeight / 2,
+      gridElement.getBoundingClientRect().height,
+      gridScroll.clientHeight,
+      rowStep,
+    );
+    const prependRows = vertical.prepend;
+    const prependColumns = horizontal.prepend;
+    const addedRows = prependRows + vertical.append;
+    const addedColumns = prependColumns + horizontal.append;
+
+    if (addedRows || addedColumns) {
+      expandGrid(
+        prependRows,
+        prependColumns,
+        vertical.append,
+        horizontal.append,
+      );
+    }
+    gridScroll.scrollLeft = horizontal.offset;
+    gridScroll.scrollTop = vertical.offset;
+    const restoredCenter = captureGridCenter();
+    gridScroll.scrollLeft +=
+      (center.column + prependColumns - restoredCenter.column) * columnStep;
+    gridScroll.scrollTop +=
+      (center.row + prependRows - restoredCenter.row) * rowStep;
+  }
+
+  function startGridPan(event) {
+    if (event.button !== 1) return;
+    event.preventDefault();
+    gridScroll.setPointerCapture(event.pointerId);
+    gridPan = {
+      pointerId: event.pointerId,
+      lastX: event.clientX,
+      lastY: event.clientY,
+    };
+    gridScroll.classList.add("is-panning");
+  }
+
+  function handleGridPanMove(event) {
+    if (!gridPan || gridPan.pointerId !== event.pointerId) return;
+    const deltaX = gridPan.lastX - event.clientX;
+    const deltaY = gridPan.lastY - event.clientY;
+    if (deltaX === 0 && deltaY === 0) return;
+    const targetLeft = gridScroll.scrollLeft + deltaX;
+    const targetTop = gridScroll.scrollTop + deltaY;
+    gridPan.lastX = event.clientX;
+    gridPan.lastY = event.clientY;
+
+    const metrics = getGridMetrics();
+    const columnStep = cellSize + metrics.columnGap;
+    const rowStep = cellSize + metrics.rowGap;
+    const horizontal = planAxisExpansion(
+      targetLeft,
+      gridElement.getBoundingClientRect().width,
+      gridScroll.clientWidth,
+      columnStep,
+      GROWTH,
+    );
+    const vertical = planAxisExpansion(
+      targetTop,
+      gridElement.getBoundingClientRect().height,
+      gridScroll.clientHeight,
+      rowStep,
+      GROWTH,
+    );
+    const prependRows = vertical.prepend;
+    const prependColumns = horizontal.prepend;
+    const addedRows = prependRows + vertical.append;
+    const addedColumns = prependColumns + horizontal.append;
+
+    if (addedRows || addedColumns) {
+      expandGrid(
+        prependRows,
+        prependColumns,
+        vertical.append,
+        horizontal.append,
+      );
+      scheduleSave();
+    }
+    gridScroll.scrollLeft = horizontal.offset;
+    gridScroll.scrollTop = vertical.offset;
+  }
+
+  function paintCell(row, column) {
+    const coordinate = `${row},${column}`;
+    const existing = filledCells.get(coordinate);
+    if (
+      existing &&
+      existing.color === activeColor &&
+      existing.texture === activeTexture
+    ) {
+      return false;
+    }
+
+    filledCells.set(coordinate, { color: activeColor, texture: activeTexture });
+    includeFilledCell(row, column);
+    const cell = row >= 0 && row < rows && column >= 0 && column < columns
+      ? gridElement.children[row * columns + column]
+      : null;
+    if (cell) {
+      cell.classList.add("is-filled");
+      cell.dataset.texture = activeTexture;
+      cell.style.setProperty("--paint-color", activeColor);
+      cell.setAttribute("aria-pressed", "true");
+    }
+    updateOverviewCell(row, column, { color: activeColor });
+    updateSummary();
+    return true;
+  }
+
+  function eraseCell(row, column) {
+    const coordinate = `${row},${column}`;
+    if (!filledCells.has(coordinate)) return false;
+    invalidateFilledBoundsIfNeeded(row, column);
+    filledCells.delete(coordinate);
+    const cell = row >= 0 && row < rows && column >= 0 && column < columns
+      ? gridElement.children[row * columns + column]
+      : null;
+    if (cell) {
+      cell.classList.remove("is-filled");
+      cell.removeAttribute("data-texture");
+      cell.style.removeProperty("--paint-color");
+      cell.setAttribute("aria-pressed", "false");
+    }
+    updateOverviewCell(row, column, null);
+    updateSummary();
+    return true;
+  }
+
+  function applyPaintToCell(row, column) {
+    const existing = filledCells.get(`${row},${column}`);
+    if (
+      existing &&
+      paintedCellMode === "classic" &&
+      existing.color === activeColor &&
+      existing.texture === activeTexture
+    ) {
+      return eraseCell(row, column);
+    }
+    return paintCell(row, column);
+  }
+
+  function paintStrokeCell(state, row, column) {
+    if (row < 0 || column < 0) return;
+    const changed = state.erase ? eraseCell(row, column) : paintCell(row, column);
+    if (changed) {
+      state.changed = true;
+      const cells = state.erase ? state.erasedCells : state.paintedCells;
+      cells.add(`${row},${column}`);
+    }
+    if (!state.erase && filledCells.has(`${row},${column}`)) {
+      growAtBoundary(row, column);
+    }
+  }
+
+  function paintStrokeLine(state, start, end) {
+    let x = start.column;
+    let y = start.row;
+    const deltaX = Math.abs(end.column - x);
+    const stepX = x < end.column ? 1 : -1;
+    const deltaY = -Math.abs(end.row - y);
+    const stepY = y < end.row ? 1 : -1;
+    let error = deltaX + deltaY;
+
+    while (true) {
+      paintStrokeCell(state, y, x);
+      if (x === end.column && y === end.row) break;
+      const doubledError = 2 * error;
+      if (doubledError >= deltaY) {
+        error += deltaY;
+        x += stepX;
+      }
+      if (doubledError <= deltaX) {
+        error += deltaX;
+        y += stepY;
+      }
+    }
+  }
+
+  function cellAtPoint(x, y) {
+    const target = document.elementFromPoint(x, y);
+    return target instanceof Element ? target.closest(".cell") : null;
+  }
+
+  function handlePointerMove(event) {
+    if (gridPan) {
+      handleGridPanMove(event);
+      return;
+    }
+    const state = pointerStroke;
+    if (!state || state.pointerId !== event.pointerId) return;
+    const cell = cellAtPoint(event.clientX, event.clientY);
+    if (!cell) return;
+
+    const current = {
+      row: Number(cell.dataset.row),
+      column: Number(cell.dataset.column),
+    };
+    if (current.row === state.last.row && current.column === state.last.column) return;
+
+    if (state.rectangle) {
+      state.isStroke = true;
+      state.last = ensureRectangleFits(state, current);
+      updateRectanglePreview(state, state.last);
+      updateStrokeSummary(state);
+      return;
+    }
+
+    if (!state.isStroke) {
+      state.isStroke = true;
+      paintStrokeCell(state, state.anchor.row, state.anchor.column);
+    }
+
+    if (state.ruler) {
+      if (!state.axis) {
+        const horizontalDistance = Math.abs(current.column - state.anchor.column);
+        const verticalDistance = Math.abs(current.row - state.anchor.row);
+        state.axis = horizontalDistance >= verticalDistance ? "horizontal" : "vertical";
+      }
+      const end = state.axis === "horizontal"
+        ? { row: state.anchor.row, column: current.column }
+        : { row: current.row, column: state.anchor.column };
+      paintStrokeLine(state, state.last, end);
+      state.last = end;
+    } else {
+      paintStrokeLine(state, state.last, current);
+      state.last = current;
+    }
+    updateStrokeSummary(state);
+  }
+
+  function finishPointerStroke(event) {
+    if (gridPan && gridPan.pointerId === event.pointerId) {
+      gridPan = null;
+      gridScroll.classList.remove("is-panning");
+      if (gridScroll.hasPointerCapture(event.pointerId)) {
+        gridScroll.releasePointerCapture(event.pointerId);
+      }
+      return;
+    }
+    if (!pointerStroke || pointerStroke.pointerId !== event.pointerId) return;
+    const state = pointerStroke;
+    pointerStroke = null;
+    if (state.rectangle) {
+      if (!state.isStroke) {
+        suppressClick = true;
+        window.setTimeout(() => {
+          suppressClick = false;
+        }, 0);
+        return;
+      }
+
+      clearRectanglePreview(state);
+      state.last = ensureRectangleFits(state, state.last);
+      const rectangleCells = getRectangleCells(
+        state.anchor,
+        state.last,
+        state.rectangleSizeMode,
+      );
+      rectangleCells.forEach(({ row, column }) => {
+        if (paintCell(row, column)) state.changed = true;
+        growAtBoundary(row, column);
+      });
+      suppressClick = true;
+      window.setTimeout(() => {
+        suppressClick = false;
+      }, 0);
+      showStrokeSummary(state);
+      if (state.changed) scheduleSave(true);
+      return;
+    }
+    if (!state.isStroke) return;
+
+    suppressClick = true;
+    window.setTimeout(() => {
+      suppressClick = false;
+    }, 0);
+    showStrokeSummary(state);
+    if (state.changed) scheduleSave(true);
+  }
+
+  function getStrokeSummaryText(state, isActive) {
+    if (state.rectangle) {
+      const width = Math.abs(state.last.column - state.anchor.column) + 1;
+      const height = Math.abs(state.last.row - state.anchor.row) + 1;
+      const basis = state.rectangleSizeMode === "inner" ? "内側" : "枠線込み";
+      return isActive
+        ? `枠線矩形 (${basis}): ${width} × ${height} マス`
+        : `枠線矩形を作成 (${basis}): ${width} × ${height} マス`;
+    }
+    const count = state.erase ? state.erasedCells.size : state.paintedCells.size;
+    if (isActive) return `${state.erase ? "消去中" : "描画中"}: ${count}マス`;
+    return `${count}マス${state.erase ? "消去" : "塗り"}ました`;
+  }
+
+  function getRectangleBounds(start, end, sizeMode) {
+    const margin = sizeMode === "inner" ? 1 : 0;
+    return {
+      top: Math.min(start.row, end.row) - margin,
+      bottom: Math.max(start.row, end.row) + margin,
+      left: Math.min(start.column, end.column) - margin,
+      right: Math.max(start.column, end.column) + margin,
+    };
+  }
+
+  function getRectangleCells(start, end, sizeMode) {
+    const { top, bottom, left, right } = getRectangleBounds(start, end, sizeMode);
+    const cells = [];
+
+    for (let column = left; column <= right; column += 1) {
+      cells.push({ row: top, column });
+      if (bottom !== top) cells.push({ row: bottom, column });
+    }
+    for (let row = top + 1; row < bottom; row += 1) {
+      cells.push({ row, column: left });
+      if (right !== left) cells.push({ row, column: right });
+    }
+    return cells;
+  }
+
+  function ensureRectangleFits(state, end) {
+    const bounds = getRectangleBounds(state.anchor, end, state.rectangleSizeMode);
+    const prependRows = Math.max(0, -bounds.top);
+    const prependColumns = Math.max(0, -bounds.left);
+    const appendRows = Math.max(0, bounds.bottom - rows + 1);
+    const appendColumns = Math.max(0, bounds.right - columns + 1);
+    if (!prependRows && !prependColumns && !appendRows && !appendColumns) return end;
+
+    clearRectanglePreview(state);
+    const metrics = getGridMetrics();
+    const previousScrollTop = gridScroll.scrollTop;
+    const previousScrollLeft = gridScroll.scrollLeft;
+    expandGrid(prependRows, prependColumns, appendRows, appendColumns);
+    gridScroll.scrollTop = previousScrollTop + prependRows * (cellSize + metrics.rowGap);
+    gridScroll.scrollLeft = previousScrollLeft + prependColumns * (cellSize + metrics.columnGap);
+    state.anchor.row += prependRows;
+    state.anchor.column += prependColumns;
+    state.last.row += prependRows;
+    state.last.column += prependColumns;
+    return {
+      row: end.row + prependRows,
+      column: end.column + prependColumns,
+    };
+  }
+
+  function clearRectanglePreview(state) {
+    state.previewCells.forEach((cell) => {
+      cell.classList.remove("is-rectangle-preview");
+      if (!cell.classList.contains("is-filled")) {
+        cell.style.removeProperty("--paint-color");
+      }
+    });
+    state.previewCells = [];
+  }
+
+  function updateRectanglePreview(state, end) {
+    clearRectanglePreview(state);
+    getRectangleCells(state.anchor, end, state.rectangleSizeMode).forEach(({ row, column }) => {
+      const cell = gridElement.children[row * columns + column];
+      if (!cell) return;
+      cell.classList.add("is-rectangle-preview");
+      cell.style.setProperty("--paint-color", activeColor);
+      state.previewCells.push(cell);
+    });
+  }
+
+  function updateStrokeSummary(state) {
+    window.clearTimeout(strokeSummaryTimer);
+    strokeSummaryTimer = 0;
+    strokeSummary.textContent = getStrokeSummaryText(state, true);
+    strokeSummary.classList.add("is-active");
+    strokeSummary.hidden = false;
+  }
+
+  function showStrokeSummary(state) {
+    strokeSummary.textContent = getStrokeSummaryText(state, false);
+    strokeSummary.classList.remove("is-active");
+    strokeSummary.hidden = false;
+    window.clearTimeout(strokeSummaryTimer);
+    strokeSummaryTimer = window.setTimeout(() => {
+      strokeSummary.hidden = true;
+    }, 1800);
+  }
+
+  function fitGridToViewport(
+    position = { scrollLeft: gridScroll.scrollLeft, scrollTop: gridScroll.scrollTop },
+  ) {
+    gridElement.style.setProperty("--cell-size", `${cellSize}px`);
+    const metrics = getGridMetrics();
+    const columnsInView = Math.max(
+      1,
+      Math.ceil(
+        (position.scrollLeft + gridScroll.clientWidth - metrics.paddingLeft - metrics.paddingRight) /
+          (cellSize + metrics.columnGap),
+      ),
+    );
+    const rowsInView = Math.max(
+      1,
+      Math.ceil(
+        (position.scrollTop + gridScroll.clientHeight - metrics.paddingTop - metrics.paddingBottom) /
+          (cellSize + metrics.rowGap),
+      ),
+    );
+
+    const bounds = getFilledBounds();
+    const nextRows = Math.max(
+      rowsInView,
+      bounds.maxRow + 1 + COLOR_MARGIN,
+      centerRow + 1 + COLOR_MARGIN,
+    );
+    const nextColumns = Math.max(
+      columnsInView,
+      bounds.maxColumn + 1 + COLOR_MARGIN,
+      centerColumn + 1 + COLOR_MARGIN,
+    );
+    const changed = rows !== nextRows || columns !== nextColumns;
+    rows = nextRows;
+    columns = nextColumns;
+    return changed;
+  }
+
+  function trimEmptyGridOutsideViewport(position) {
+    const bounds = getFilledBounds();
+    const metrics = getGridMetrics();
+    const columnStep = cellSize + metrics.columnGap;
+    const rowStep = cellSize + metrics.rowGap;
+    const firstVisibleColumn = Math.floor(
+      Math.max(0, position.scrollLeft - metrics.paddingLeft) / columnStep,
+    );
+    const firstVisibleRow = Math.floor(
+      Math.max(0, position.scrollTop - metrics.paddingTop) / rowStep,
+    );
+    const firstRequiredColumn = Math.min(
+      firstVisibleColumn,
+      bounds.minColumn < 0
+        ? Infinity
+        : Math.max(0, bounds.minColumn - COLOR_MARGIN),
+    );
+    const firstRequiredRow = Math.min(
+      firstVisibleRow,
+      bounds.minRow < 0
+        ? Infinity
+        : Math.max(0, bounds.minRow - COLOR_MARGIN),
+    );
+    const columnsToRemove = Math.min(
+      firstRequiredColumn,
+      columns - 1,
+      Math.max(0, centerColumn - CENTER_MARGIN),
+    );
+    const rowsToRemove = Math.min(
+      firstRequiredRow,
+      rows - 1,
+      Math.max(0, centerRow - CENTER_MARGIN),
+    );
+    if (columnsToRemove === 0 && rowsToRemove === 0) return false;
+
+    const previousColumns = renderedColumns;
+    shiftFilledCells(-rowsToRemove, -columnsToRemove);
+    shiftGridCellCoordinates(-rowsToRemove, -columnsToRemove);
+    for (let index = rowsToRemove * previousColumns - 1; index >= 0; index -= 1) {
+      gridElement.children[index].remove();
+    }
+
+    const remainingRows = renderedRows - rowsToRemove;
+    for (let row = remainingRows - 1; row >= 0; row -= 1) {
+      for (let column = 0; column < columnsToRemove; column += 1) {
+        gridElement.children[row * previousColumns].remove();
+      }
+    }
+
+    rows -= rowsToRemove;
+    columns -= columnsToRemove;
+    centerRow -= rowsToRemove;
+    centerColumn -= columnsToRemove;
+    renderedRows = rows;
+    renderedColumns = columns;
+    gridElement.style.gridTemplateColumns = `repeat(${columns}, var(--cell-size))`;
+    position.scrollLeft = Math.max(0, position.scrollLeft - columnsToRemove * columnStep);
+    position.scrollTop = Math.max(0, position.scrollTop - rowsToRemove * rowStep);
+    gridScroll.scrollLeft = position.scrollLeft;
+    gridScroll.scrollTop = position.scrollTop;
+    updateSummary();
+    updateGridCenterMarker();
+    scheduleOverviewContentRender();
+    return true;
+  }
+
+  function centerGridInViewport(shouldSave = true) {
+    preserveGridCenter({
+      column: centerColumn + 0.5,
+      row: centerRow + 0.5,
+    });
+    updateGridCenterMarker();
+    scheduleOverviewViewportRender();
+    if (shouldSave) scheduleSave();
+  }
+
+  function optimizeGridToViewport() {
+    const position = {
+      scrollLeft: gridScroll.scrollLeft,
+      scrollTop: gridScroll.scrollTop,
+    };
+    const dimensionsChanged = fitGridToViewport(position);
+    if (dimensionsChanged) syncGridDimensions();
+    gridScroll.scrollLeft = position.scrollLeft;
+    gridScroll.scrollTop = position.scrollTop;
+    const trimmed = trimEmptyGridOutsideViewport(position);
+    scheduleOverviewViewportRender();
+    if (dimensionsChanged || trimmed) scheduleSave(true);
+  }
+
+  function setSaveMessage(message, state) {
+    saveStatus.textContent = message;
+    saveState.classList.toggle("is-saving", state === "saving");
+    saveState.classList.toggle("has-error", state === "error");
+  }
+
+  function serializeCurrentState() {
+    return JSON.stringify(snapshotCurrentState());
+  }
+
+  function pushUndoEntry(stack, snapshot) {
+    if (!snapshot) return;
+    stack.push(snapshot);
+    let storedCharacters = stack.reduce((total, entry) => total + entry.length, 0);
+    while (
+      stack.length > MAX_UNDO_STEPS ||
+      (stack.length > 1 && storedCharacters > MAX_UNDO_STORAGE_CHARS)
+    ) {
+      storedCharacters -= stack.shift().length;
+    }
+  }
+
+  function recordUndoTransition(previousSnapshot = undoSnapshot) {
+    pushUndoEntry(undoStack, previousSnapshot);
+    redoStack.length = 0;
+  }
+
+  function restoreUndoStep(sourceStack, destinationStack, actionLabel) {
+    if (sourceStack.length === 0) return;
+    window.clearTimeout(saveTimer);
+    const previousSnapshot = serializeCurrentState();
+    const targetSnapshot = sourceStack[sourceStack.length - 1];
+    try {
+      if (!applySavedState(JSON.parse(targetSnapshot))) {
+        throw new Error("取り消し履歴の形式が不正です。");
+      }
+      syncCurrentStateView();
+    } catch (error) {
+      console.error(`${actionLabel}操作に失敗しました。`, error);
+      try {
+        applySavedState(JSON.parse(previousSnapshot));
+        syncCurrentStateView();
+      } catch (restoreError) {
+        console.error("操作前の状態を復旧できませんでした。", restoreError);
+      }
+      setSaveMessage(`${actionLabel}操作に失敗しました`, "error");
+      return;
+    }
+
+    sourceStack.pop();
+    pushUndoEntry(destinationStack, previousSnapshot);
+    undoSnapshot = serializeCurrentState();
+    scheduleSave();
+  }
+
+  function scheduleSave(isUserEdit = false) {
+    let historyError = null;
+    if (isUserEdit && pendingNewHistory) {
+      pendingNewHistory = false;
+      try {
+        addHistoryEntry("新規", snapshotCurrentState());
+      } catch (error) {
+        pendingNewHistory = true;
+        historyError = error;
+        console.error("新規の履歴を保存できませんでした。", error);
+      }
+    }
+    if (isUserEdit) {
+      const currentSnapshot = serializeCurrentState();
+      if (currentSnapshot !== undoSnapshot) {
+        recordUndoTransition();
+        undoSnapshot = currentSnapshot;
+      }
+    }
+
+    setSaveMessage(
+      historyError ? "履歴を保存できませんでした" : "保存中…",
+      historyError ? "error" : "saving",
+    );
+    window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshotCurrentState()));
+        if (historyError) {
+          setSaveMessage("履歴を保存できませんでした", "error");
+        } else {
+          setSaveMessage("この端末に自動保存", "saved");
+        }
+      } catch (error) {
+        console.error("グリッドとメモを保存できませんでした。", error);
+        setSaveMessage("保存できませんでした", "error");
+      }
+    }, 250);
+  }
+
+  function isValidSavedState(saved) {
+    const hasLegacyCells = saved && saved.version === 1 && Array.isArray(saved.filled);
+    const hasColorCells =
+      saved &&
+      Number.isInteger(saved.version) &&
+      saved.version >= 2 &&
+      saved.version <= 8 &&
+      Array.isArray(saved.cells);
+    return Boolean(
+      saved &&
+      Number.isSafeInteger(saved.rows) &&
+      Number.isSafeInteger(saved.columns) &&
+      saved.rows >= 1 &&
+      saved.columns >= 1 &&
+      (saved.version < 7 ||
+        (Number.isSafeInteger(saved.centerRow) &&
+          Number.isSafeInteger(saved.centerColumn) &&
+          saved.centerRow >= 0 &&
+          saved.centerRow < saved.rows &&
+          saved.centerColumn >= 0 &&
+          saved.centerColumn < saved.columns)) &&
+      (saved.version < 8 || typeof saved.pendingNewHistory === "boolean") &&
+      (hasLegacyCells || hasColorCells)
+    );
+  }
+
+  function applySavedState(saved) {
+    if (!isValidSavedState(saved)) return false;
+    const hasLegacyCells = saved.version === 1;
+
+    rows = saved.rows;
+    columns = saved.columns;
+    pendingNewHistory = saved.version >= 8 && saved.pendingNewHistory;
+    centerRow = saved.version >= 7 ? saved.centerRow : Math.floor(rows / 2);
+    centerColumn = saved.version >= 7 ? saved.centerColumn : Math.floor(columns / 2);
+    cellSize = DEFAULT_CELL_SIZE;
+    activeColor = DEFAULT_COLOR;
+    activeTexture = DEFAULT_TEXTURE;
+    paintedCellMode = DEFAULT_PAINTED_CELL_MODE;
+    customColors = [];
+    if (saved.version >= 4 && Array.isArray(saved.customColors)) {
+      customColors = Array.from(new Set(
+        saved.customColors.filter((color) =>
+          typeof color === "string" &&
+          COLOR_HEX_PATTERN.test(color) &&
+          !PRESET_COLORS.some((preset) => preset.value === color.toLowerCase()),
+        ).map((color) => color.toLowerCase()),
+      )).slice(0, 30);
+    }
+    paintColors.clear();
+    PRESET_COLORS.forEach(({ value }) => paintColors.add(value));
+    customColors.forEach((color) => paintColors.add(color));
+    notesEditor.value = "";
+    if (
+      Number.isInteger(saved.cellSize) &&
+      saved.cellSize >= MIN_SAVED_CELL_SIZE &&
+      saved.cellSize <= MAX_CELL_SIZE &&
+      saved.cellSize % 2 === 0
+    ) {
+      cellSize = Math.max(MIN_CELL_SIZE, saved.cellSize);
+    }
+    if (typeof saved.color === "string" && paintColors.has(saved.color.toLowerCase())) {
+      activeColor = saved.color.toLowerCase();
+    }
+    if (saved.version >= 4 && TEXTURES.has(saved.texture)) {
+      activeTexture = saved.texture;
+    }
+    if (saved.paintedCellMode === "erase") {
+      paintedCellMode = DEFAULT_PAINTED_CELL_MODE;
+    } else if (PAINTED_CELL_MODES.has(saved.paintedCellMode)) {
+      paintedCellMode = saved.paintedCellMode;
+    }
+    if (saved.version >= 3 && typeof saved.memo === "string") {
+      notesEditor.value = saved.memo;
+    }
+    const savedCellSize = cellSize;
+    const maxSavedScrollLeft = saved.columns * (savedCellSize + 1) + 36;
+    const maxSavedScrollTop = saved.rows * (savedCellSize + 1) + 36;
+    pendingViewportPosition = {
+      scrollLeft: Number.isFinite(saved.scrollLeft) && saved.scrollLeft >= 0
+        ? Math.min(saved.scrollLeft, maxSavedScrollLeft)
+        : 0,
+      scrollTop: Number.isFinite(saved.scrollTop) && saved.scrollTop >= 0
+        ? Math.min(saved.scrollTop, maxSavedScrollTop)
+        : 0,
+    };
+
+    filledCells.clear();
+    filledBounds = null;
+    const savedCells = hasLegacyCells
+      ? saved.filled.map((coordinate) => [coordinate, DEFAULT_COLOR, DEFAULT_TEXTURE])
+      : saved.cells;
+    for (const entry of savedCells) {
+      if (!Array.isArray(entry) || entry.length < 2) continue;
+      const [coordinate, color, savedTexture] = entry;
+      if (typeof coordinate !== "string") continue;
+      const match = /^(\d+),(\d+)$/.exec(coordinate);
+      if (!match) continue;
+      const row = Number(match[1]);
+      const column = Number(match[2]);
+      const normalizedColor = typeof color === "string" ? color.toLowerCase() : "";
+      if (
+        row < rows &&
+        column < columns &&
+        COLOR_HEX_PATTERN.test(normalizedColor)
+      ) {
+        const texture = TEXTURES.has(savedTexture) ? savedTexture : DEFAULT_TEXTURE;
+        filledCells.set(coordinate, { color: normalizedColor, texture });
+      }
+    }
+    const leadingRows = Math.max(0, CENTER_MARGIN - centerRow);
+    const leadingColumns = Math.max(0, CENTER_MARGIN - centerColumn);
+    if (leadingRows > 0 || leadingColumns > 0) {
+      shiftFilledCells(leadingRows, leadingColumns);
+      rows += leadingRows;
+      columns += leadingColumns;
+      centerRow += leadingRows;
+      centerColumn += leadingColumns;
+      const metrics = getGridMetrics();
+      pendingViewportPosition.scrollTop += leadingRows * (cellSize + metrics.rowGap);
+      pendingViewportPosition.scrollLeft += leadingColumns * (cellSize + metrics.columnGap);
+    }
+    return true;
+  }
+
+  function loadSavedGrid() {
+    let raw;
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!applySavedState(saved)) {
+        setSaveMessage("保存データが不正です", "error");
+      }
+    } catch (error) {
+      console.error("保存データを読み込めませんでした。", error);
+      setSaveMessage("保存データを読み込めません", "error");
+    }
+  }
+
+  function escapeHtml(text) {
+    return text.replace(/[&<>"']/g, (character) => HTML_ESCAPES[character]);
+  }
+
+  function renderInlineMarkdown(text) {
+    return escapeHtml(text).split(/(`[^`]*`)/g).map((part) => {
+      if (part.startsWith("`") && part.endsWith("`")) {
+        return `<code>${part.slice(1, -1)}</code>`;
+      }
+      return part
+        .replace(
+          /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+          '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
+        )
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/__(.+?)__/g, "<strong>$1</strong>")
+        .replace(/\*(.+?)\*/g, "<em>$1</em>")
+        .replace(/_(.+?)_/g, "<em>$1</em>")
+        .replace(/~~(.+?)~~/g, "<del>$1</del>");
+    }).join("");
+  }
+
+  function renderMarkdown(markdown) {
+    const output = [];
+    const paragraph = [];
+    let listType = "";
+    let inCodeBlock = false;
+    let codeLines = [];
+
+    function flushParagraph() {
+      if (paragraph.length === 0) return;
+      output.push(`<p>${paragraph.map(renderInlineMarkdown).join(" ")}</p>`);
+      paragraph.length = 0;
+    }
+
+    function closeList() {
+      if (!listType) return;
+      output.push(`</${listType}>`);
+      listType = "";
+    }
+
+    function closeCodeBlock() {
+      output.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      codeLines = [];
+      inCodeBlock = false;
+    }
+
+    for (const line of markdown.split(/\r?\n/)) {
+      if (/^\s*(```|~~~)/.test(line)) {
+        if (inCodeBlock) {
+          closeCodeBlock();
+        } else {
+          flushParagraph();
+          closeList();
+          inCodeBlock = true;
+        }
+        continue;
+      }
+
+      if (inCodeBlock) {
+        codeLines.push(line);
+        continue;
+      }
+
+      if (!line.trim()) {
+        flushParagraph();
+        closeList();
+        continue;
+      }
+
+      const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+      if (heading) {
+        flushParagraph();
+        closeList();
+        const level = heading[1].length;
+        output.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+        continue;
+      }
+
+      if (/^\s*((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(line)) {
+        flushParagraph();
+        closeList();
+        output.push("<hr>");
+        continue;
+      }
+
+      const listItem = /^\s*(?:([-+*])|(\d+)\.)\s+(.+)$/.exec(line);
+      if (listItem) {
+        flushParagraph();
+        const nextListType = listItem[2] ? "ol" : "ul";
+        if (listType !== nextListType) {
+          closeList();
+          output.push(`<${nextListType}>`);
+          listType = nextListType;
+        }
+        output.push(`<li>${renderInlineMarkdown(listItem[3])}</li>`);
+        continue;
+      }
+
+      const quote = /^>\s?(.*)$/.exec(line);
+      if (quote) {
+        flushParagraph();
+        closeList();
+        output.push(`<blockquote>${renderInlineMarkdown(quote[1])}</blockquote>`);
+        continue;
+      }
+
+      closeList();
+      paragraph.push(line);
+    }
+
+    if (inCodeBlock) closeCodeBlock();
+    flushParagraph();
+    closeList();
+    return output.join("");
+  }
+
+  function updateMarkdownPreview() {
+    if (!notesEditor.value.trim()) {
+      markdownPreview.innerHTML =
+        '<p class="preview-empty">クリックしてメモを入力</p>';
+      return;
+    }
+    markdownPreview.innerHTML = renderMarkdown(notesEditor.value);
+  }
+
+  function setNotesEditing(editing) {
+    notesPanel.classList.toggle("is-editing", editing);
+    notesModeHint.textContent = editing ? "入力中 · 外すと整形表示" : "クリックして編集";
+  }
+
+  function snapshotCurrentState() {
+    return {
+      version: 8,
+      rows,
+      columns,
+      centerRow,
+      centerColumn,
+      pendingNewHistory,
+      cellSize,
+      scrollLeft: gridScroll.scrollLeft,
+      scrollTop: gridScroll.scrollTop,
+      color: activeColor,
+      texture: activeTexture,
+      paintedCellMode,
+      customColors,
+      cells: Array.from(filledCells.entries()).map(([coordinate, paint]) => [
+        coordinate,
+        paint.color,
+        paint.texture,
+      ]),
+      memo: notesEditor.value,
+    };
+  }
+
+  function readHistory() {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) return [];
+    const history = JSON.parse(raw);
+    if (!Array.isArray(history)) throw new Error("履歴データの形式が不正です。");
+    history.forEach((entry, index) => {
+      if (
+        !entry ||
+        typeof entry.createdAt !== "string" ||
+        typeof entry.label !== "string" ||
+        !isValidSavedState(entry.snapshot) ||
+        entry.snapshot.version < 1 ||
+        entry.snapshot.version > 8
+      ) {
+        throw new Error("履歴データの形式が不正です。");
+      }
+      if (typeof entry.id !== "string" || !entry.id) {
+        entry.id = `legacy-${entry.createdAt}-${index}`;
+      }
+    });
+    return history;
+  }
+
+  function addHistoryEntry(label, snapshot) {
+    const history = readHistory();
+    history.unshift({
+      id: createHistoryId(),
+      createdAt: new Date().toISOString(),
+      label,
+      snapshot,
+    });
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, MAX_HISTORY)));
+  }
+
+  function createHistoryId() {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function renameHistoryEntry(id, label) {
+    const normalizedLabel = label.trim();
+    if (!normalizedLabel || normalizedLabel.length > MAX_HISTORY_LABEL_LENGTH) {
+      showDialogError(
+        "#history-error",
+        `名前は1〜${MAX_HISTORY_LABEL_LENGTH}文字で入力してください。`,
+      );
+      return;
+    }
+
+    try {
+      const history = readHistory();
+      const entry = history.find((item) => item.id === id);
+      if (!entry) throw new Error("名前を変更する履歴が見つかりません。");
+      entry.label = normalizedLabel;
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+      document.querySelector("#history-error").hidden = true;
+      renderHistory();
+    } catch (error) {
+      console.error("履歴の名前を変更できませんでした。", error);
+      showDialogError("#history-error", "名前を保存できませんでした。保存領域を確認してください。");
+    }
+  }
+
+  function deleteHistoryEntry(id) {
+    if (!window.confirm("この履歴データを削除しますか？この操作は取り消せません。")) {
+      return;
+    }
+
+    try {
+      const history = readHistory();
+      const remainingHistory = history.filter((entry) => entry.id !== id);
+      if (remainingHistory.length === history.length) {
+        throw new Error("削除する履歴が見つかりません。");
+      }
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(remainingHistory));
+      renderHistory();
+      setSaveMessage("履歴を削除しました", "saved");
+    } catch (error) {
+      console.error("履歴を削除できませんでした。", error);
+      showDialogError("#history-error", "履歴を削除できませんでした。保存領域を確認してください。");
+    }
+  }
+
+  function showDialogError(id, message) {
+    const errorMessage = document.querySelector(id);
+    errorMessage.textContent = message;
+    errorMessage.hidden = false;
+  }
+
+  function openDialog(panelName, title) {
+    dialogPanels.forEach((panel) => {
+      panel.hidden = panel.dataset.dialogPanel !== panelName;
+    });
+    dialogTitle.textContent = title;
+    document.querySelectorAll(".dialog-error").forEach((message) => {
+      message.textContent = "";
+      message.hidden = true;
+    });
+    if (!appDialog.open) appDialog.showModal();
+    if (panelName === "history") renderHistory();
+    if (panelName === "data") resetImportSelection();
+    if (panelName === "delete") {
+      deleteConfirmInput.value = "";
+      confirmDeleteButton.disabled = true;
+      deleteConfirmInput.focus();
+    }
+  }
+
+  function showUsageNoticeIfNeeded() {
+    let acknowledged = false;
+    try {
+      acknowledged = localStorage.getItem(NOTICE_ACK_KEY) === "true";
+    } catch (error) {
+      console.error("利用上の注意の確認状態を読み込めませんでした。", error);
+    }
+    if (!acknowledged) openDialog("notice", "ご利用上の注意");
+  }
+
+  function acknowledgeUsageNotice() {
+    try {
+      localStorage.setItem(NOTICE_ACK_KEY, "true");
+      appDialog.close();
+    } catch (error) {
+      console.error("利用上の注意の確認状態を保存できませんでした。", error);
+      showDialogError(
+        "#notice-error",
+        "確認状態を保存できませんでした。保存領域を確認してください。次回もこの注意が表示されます。",
+      );
+    }
+  }
+
+  function renderHistory() {
+    historyList.replaceChildren();
+    const historyError = document.querySelector("#history-error");
+    historyError.textContent = "";
+    historyError.hidden = true;
+    try {
+      const history = readHistory();
+      if (history.length === 0) {
+        const emptyMessage = document.createElement("p");
+        emptyMessage.className = "dialog-note";
+        emptyMessage.textContent = "まだ履歴はありません。";
+        historyList.append(emptyMessage);
+        return;
+      }
+
+      history.forEach((entry) => {
+        const item = document.createElement("article");
+        item.className = "history-item";
+        const info = document.createElement("div");
+        info.className = "history-item-info";
+        const title = document.createElement("p");
+        title.className = "history-item-title";
+        title.textContent = entry.label;
+        const meta = document.createElement("p");
+        meta.className = "history-item-meta";
+        const date = new Date(entry.createdAt);
+        const timeText = Number.isNaN(date.getTime())
+          ? entry.createdAt
+          : date.toLocaleString("ja-JP");
+        meta.textContent =
+          `${timeText} · ${entry.snapshot.rows} × ${entry.snapshot.columns} · ` +
+          `${Array.isArray(entry.snapshot.cells)
+            ? entry.snapshot.cells.length
+            : entry.snapshot.filled.length}マス`;
+        const actions = document.createElement("div");
+        actions.className = "history-actions";
+        const renameButton = document.createElement("button");
+        renameButton.className = "history-rename";
+        renameButton.type = "button";
+        renameButton.textContent = "名前変更";
+        renameButton.addEventListener("click", () => beginHistoryRename(entry, item, title));
+        const restoreButton = document.createElement("button");
+        restoreButton.className = "history-restore";
+        restoreButton.type = "button";
+        restoreButton.textContent = "復元";
+        restoreButton.addEventListener("click", () => restoreHistoryEntry(entry));
+        const deleteButton = document.createElement("button");
+        deleteButton.className = "history-delete";
+        deleteButton.type = "button";
+        deleteButton.textContent = "削除";
+        deleteButton.setAttribute("aria-label", `履歴「${entry.label}」を削除`);
+        deleteButton.addEventListener("click", () => deleteHistoryEntry(entry.id));
+        info.append(title, meta);
+        actions.append(renameButton, restoreButton, deleteButton);
+        item.append(info, actions);
+        historyList.append(item);
+      });
+    } catch (error) {
+      console.error("履歴を読み込めませんでした。", error);
+      showDialogError("#history-error", "履歴を読み込めませんでした。保存データを確認してください。");
+    }
+  }
+
+  function beginHistoryRename(entry, item, title) {
+    const input = document.createElement("input");
+    input.className = "history-rename-input";
+    input.type = "text";
+    input.maxLength = MAX_HISTORY_LABEL_LENGTH;
+    input.value = entry.label;
+    input.setAttribute("aria-label", "履歴の名前");
+
+    const saveButton = document.createElement("button");
+    saveButton.className = "history-restore";
+    saveButton.type = "button";
+    saveButton.textContent = "保存";
+    const cancelButton = document.createElement("button");
+    cancelButton.className = "history-rename";
+    cancelButton.type = "button";
+    cancelButton.textContent = "取消";
+
+    const save = () => renameHistoryEntry(entry.id, input.value);
+    saveButton.addEventListener("click", save);
+    cancelButton.addEventListener("click", renderHistory);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") save();
+      if (event.key === "Escape") renderHistory();
+    });
+
+    title.replaceWith(input);
+    item.lastElementChild.replaceChildren(saveButton, cancelButton);
+    input.focus();
+    input.select();
+  }
+
+  function validateImportState(saved) {
+    if (!isValidSavedState(saved)) {
+      throw new Error("現在のデータまたは履歴の状態形式が不正です。");
+    }
+    if (
+      saved.rows > MAX_IMPORT_DIMENSION ||
+      saved.columns > MAX_IMPORT_DIMENSION ||
+      saved.rows * saved.columns > MAX_IMPORT_CELLS
+    ) {
+      throw new Error("グリッドのサイズが上限を超えています。");
+    }
+
+    const allowedColors = new Set(PRESET_COLORS.map(({ value }) => value));
+    if (saved.version >= 4) {
+      if (saved.customColors !== undefined && !Array.isArray(saved.customColors)) {
+        throw new Error("任意色のデータ形式が不正です。");
+      }
+      const importedColors = saved.customColors || [];
+      if (
+        importedColors.length > 30 ||
+        importedColors.some((color) =>
+          typeof color !== "string" || !COLOR_HEX_PATTERN.test(color),
+        )
+      ) {
+        throw new Error("任意色のデータ形式が不正です。");
+      }
+      importedColors.forEach((color) => allowedColors.add(color.toLowerCase()));
+    }
+    if (
+      saved.color !== undefined &&
+      (typeof saved.color !== "string" || !allowedColors.has(saved.color.toLowerCase()))
+    ) {
+      throw new Error("選択色のデータ形式が不正です。");
+    }
+    if (
+      saved.paintedCellMode !== undefined &&
+      !PAINTED_CELL_MODES.has(saved.paintedCellMode) &&
+      saved.paintedCellMode !== "erase"
+    ) {
+      throw new Error("再クリック動作の設定が不正です。");
+    }
+    if (
+      saved.cellSize !== undefined &&
+      (!Number.isInteger(saved.cellSize) ||
+        saved.cellSize < MIN_SAVED_CELL_SIZE ||
+        saved.cellSize > MAX_CELL_SIZE ||
+        saved.cellSize % 2 !== 0)
+    ) {
+      throw new Error("マスのサイズのデータ形式が不正です。");
+    }
+    if (
+      saved.version >= 3 &&
+      (typeof saved.memo !== "string" || saved.memo.length > MAX_IMPORT_MEMO_LENGTH)
+    ) {
+      throw new Error("メモのデータ形式が不正か、長さが上限を超えています。");
+    }
+    if (saved.version >= 4 && saved.texture !== undefined && !TEXTURES.has(saved.texture)) {
+      throw new Error("質感のデータ形式が不正です。");
+    }
+    if (saved.version >= 5) {
+      for (const key of ["scrollLeft", "scrollTop"]) {
+        const position = saved[key];
+        if (position !== undefined && (!Number.isFinite(position) || position < 0)) {
+          throw new Error("表示位置のデータ形式が不正です。");
+        }
+      }
+    }
+
+    const cells = saved.version === 1 ? saved.filled : saved.cells;
+    if (cells.length > MAX_IMPORT_CELLS) {
+      throw new Error("保存されたマスの数が上限を超えています。");
+    }
+    for (const entry of cells) {
+      const coordinate = saved.version === 1 ? entry : entry && entry[0];
+      if (typeof coordinate !== "string") {
+        throw new Error("マスの座標データが不正です。");
+      }
+      const match = /^(\d+),(\d+)$/.exec(coordinate);
+      if (!match) throw new Error("マスの座標データが不正です。");
+      const row = Number(match[1]);
+      const column = Number(match[2]);
+      if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) ||
+        row >= saved.rows || column >= saved.columns) {
+        throw new Error("グリッド外のマスが含まれています。");
+      }
+      if (saved.version !== 1) {
+        const color = typeof entry[1] === "string" ? entry[1].toLowerCase() : "";
+        if (!COLOR_HEX_PATTERN.test(color)) throw new Error("マスの色データが不正です。");
+        if (saved.version >= 4 && entry[2] !== undefined && !TEXTURES.has(entry[2])) {
+          throw new Error("マスの質感データが不正です。");
+        }
+      }
+    }
+    return saved;
+  }
+
+  function validateBackup(backup) {
+    if (!backup || backup.format !== "masume-grid-backup" || backup.version !== 1) {
+      throw new Error("このアプリのバックアップJSONではありません。");
+    }
+    const current = validateImportState(backup.current);
+    if (!Array.isArray(backup.history) || backup.history.length > MAX_HISTORY) {
+      throw new Error("履歴の件数または形式が不正です。");
+    }
+    const ids = new Set();
+    const history = backup.history.map((entry) => {
+      if (
+        !entry ||
+        typeof entry.createdAt !== "string" ||
+        typeof entry.label !== "string" ||
+        !entry.label.trim() ||
+        entry.label.length > MAX_HISTORY_LABEL_LENGTH
+      ) {
+        throw new Error("履歴の名前または日時が不正です。");
+      }
+      const id = typeof entry.id === "string" && entry.id
+        ? entry.id
+        : createHistoryId();
+      if (ids.has(id)) throw new Error("履歴IDが重複しています。");
+      ids.add(id);
+      return {
+        id,
+        createdAt: entry.createdAt,
+        label: entry.label,
+        snapshot: validateImportState(entry.snapshot),
+      };
+    });
+    return { current, history };
+  }
+
+  function resetImportSelection() {
+    pendingBackup = null;
+    importFileInput.value = "";
+    importFileName.textContent = "ファイル未選択";
+    importSummary.textContent = "";
+    importSummary.hidden = true;
+    confirmImportButton.disabled = true;
+  }
+
+  async function loadImportFile() {
+    const file = importFileInput.files && importFileInput.files[0];
+    if (!file) return;
+    pendingBackup = null;
+    confirmImportButton.disabled = true;
+    importSummary.hidden = true;
+    importFileName.textContent = file.name;
+    document.querySelector("#data-error").hidden = true;
+
+    try {
+      if (file.size > MAX_BACKUP_SIZE) {
+        throw new Error("ファイルサイズが5MBの上限を超えています。");
+      }
+      const backup = validateBackup(JSON.parse(await file.text()));
+      pendingBackup = backup;
+      const filledCount = backup.current.version === 1
+        ? backup.current.filled.length
+        : backup.current.cells.length;
+      importSummary.textContent =
+        `現在のデータ: ${backup.current.rows} × ${backup.current.columns}、` +
+        `${filledCount}マス、履歴 ${backup.history.length}件。`;
+      importSummary.hidden = false;
+      confirmImportButton.disabled = false;
+    } catch (error) {
+      console.error("バックアップファイルを読み込めませんでした。", error);
+      showDialogError(
+        "#data-error",
+        error instanceof SyntaxError
+          ? "JSONを読み取れません。バックアップファイルを確認してください。"
+          : error.message || "バックアップファイルを読み込めませんでした。",
+      );
+    }
+  }
+
+  function exportBackup() {
+    try {
+      const backup = {
+        format: "masume-grid-backup",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        current: snapshotCurrentState(),
+        history: readHistory().slice(0, MAX_HISTORY),
+      };
+      const blob = new Blob([JSON.stringify(backup, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `masume-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      console.error("バックアップを書き出せませんでした。", error);
+      showDialogError("#data-error", "書き出せませんでした。保存データやブラウザーの設定を確認してください。");
+    }
+  }
+
+  function restoreStorageValue(key, value) {
+    if (value === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, value);
+    }
+  }
+
+  function syncCurrentStateView() {
+    syncSettingsControls();
+    setNotesEditing(false);
+    renderColorOptions();
+    updateMarkdownPreview();
+    const position = pendingViewportPosition || {
+      scrollLeft: gridScroll.scrollLeft,
+      scrollTop: gridScroll.scrollTop,
+    };
+    const dimensionsChanged = fitGridToViewport(position);
+    renderGrid();
+    gridScroll.scrollLeft = position.scrollLeft;
+    gridScroll.scrollTop = position.scrollTop;
+    const trimmed = trimEmptyGridOutsideViewport(position);
+    pendingViewportPosition = null;
+    return dimensionsChanged || trimmed;
+  }
+
+  function importBackup() {
+    if (!pendingBackup) return;
+    let previousCurrentData;
+    let previousHistoryData;
+    try {
+      previousCurrentData = localStorage.getItem(STORAGE_KEY);
+      previousHistoryData = localStorage.getItem(HISTORY_KEY);
+    } catch (error) {
+      console.error("インポート前の保存データを確認できませんでした。", error);
+      showDialogError("#data-error", "保存領域にアクセスできないため、インポートしていません。");
+      return;
+    }
+
+    window.clearTimeout(saveTimer);
+    const previousState = snapshotCurrentState();
+    const previousUndoSnapshot = JSON.stringify(previousState);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(pendingBackup.current));
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(pendingBackup.history));
+      if (!applySavedState(pendingBackup.current)) {
+        throw new Error("現在のデータを適用できませんでした。");
+      }
+      syncCurrentStateView();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshotCurrentState()));
+    } catch (error) {
+      console.error("バックアップをインポートできませんでした。", error);
+      let restoreFailed = false;
+      try {
+        restoreStorageValue(STORAGE_KEY, previousCurrentData);
+        restoreStorageValue(HISTORY_KEY, previousHistoryData);
+      } catch (restoreError) {
+        console.error("インポート失敗後の保存データ復旧にも失敗しました。", restoreError);
+        restoreFailed = true;
+      }
+      applySavedState(previousState);
+      syncCurrentStateView();
+      showDialogError(
+        "#data-error",
+        restoreFailed
+          ? "インポートに失敗し、保存データの復旧にも失敗しました。保存領域を確認してください。"
+          : "インポートできませんでした。元のデータは維持されています。保存領域を確認してください。",
+      );
+      return;
+    }
+
+    pendingBackup = null;
+    recordUndoTransition(previousUndoSnapshot);
+    undoSnapshot = serializeCurrentState();
+    appDialog.close();
+    setSaveMessage("データをインポートしました", "saved");
+  }
+
+  function resetCurrentState() {
+    filledCells.clear();
+    filledBounds = {
+      minRow: -1,
+      minColumn: -1,
+      maxRow: -1,
+      maxColumn: -1,
+    };
+    rows = INITIAL_ROWS;
+    columns = INITIAL_COLUMNS;
+    centerRow = Math.floor(INITIAL_ROWS / 2);
+    centerColumn = Math.floor(INITIAL_COLUMNS / 2);
+    cellSize = DEFAULT_CELL_SIZE;
+    pendingViewportPosition = { scrollLeft: 0, scrollTop: 0 };
+    activeColor = DEFAULT_COLOR;
+    activeTexture = DEFAULT_TEXTURE;
+    pendingNewHistory = true;
+    customColors = [];
+    paintColors.clear();
+    PRESET_COLORS.forEach(({ value }) => paintColors.add(value));
+    notesEditor.value = "";
+    syncCurrentStateView();
+    centerGridInViewport(false);
+  }
+
+  function restoreHistoryEntry(entry) {
+    const previousUndoSnapshot = serializeCurrentState();
+    try {
+      addHistoryEntry("復元前", snapshotCurrentState());
+      if (!applySavedState(entry.snapshot)) {
+        throw new Error("復元する履歴の形式が不正です。");
+      }
+    } catch (error) {
+      console.error("履歴を復元できませんでした。", error);
+      showDialogError("#history-error", "復元できませんでした。保存領域や履歴データを確認してください。");
+      return;
+    }
+
+    window.clearTimeout(saveTimer);
+    syncCurrentStateView();
+    recordUndoTransition(previousUndoSnapshot);
+    undoSnapshot = serializeCurrentState();
+    appDialog.close();
+    scheduleSave();
+  }
+
+  function resetWithHistory() {
+    const previousUndoSnapshot = serializeCurrentState();
+    try {
+      addHistoryEntry("リセット前", snapshotCurrentState());
+    } catch (error) {
+      console.error("履歴を保存できませんでした。", error);
+      showDialogError("#reset-error", "履歴を保存できなかったため、リセットしていません。保存領域を確認してください。");
+      return;
+    }
+
+    window.clearTimeout(saveTimer);
+    resetCurrentState();
+    recordUndoTransition(previousUndoSnapshot);
+    undoSnapshot = serializeCurrentState();
+    appDialog.close();
+    scheduleSave();
+  }
+
+  function resetWithoutHistory() {
+    const confirmed = window.confirm(
+      "現在の状態は履歴に追加されず、あとから復元できません。このままリセットしますか？",
+    );
+    if (!confirmed) return;
+
+    const previousUndoSnapshot = serializeCurrentState();
+    window.clearTimeout(saveTimer);
+    resetCurrentState();
+    recordUndoTransition(previousUndoSnapshot);
+    undoSnapshot = serializeCurrentState();
+    appDialog.close();
+    scheduleSave();
+  }
+
+  function deleteAllData() {
+    if (deleteConfirmInput.value !== DELETE_CONFIRMATION_TEXT) return;
+    window.clearTimeout(saveTimer);
+
+    let currentData;
+    let historyData;
+    try {
+      currentData = localStorage.getItem(STORAGE_KEY);
+      historyData = localStorage.getItem(HISTORY_KEY);
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(HISTORY_KEY);
+    } catch (error) {
+      console.error("保存データを削除できませんでした。", error);
+      try {
+        if (currentData !== null && currentData !== undefined) {
+          localStorage.setItem(STORAGE_KEY, currentData);
+        }
+        if (historyData !== null && historyData !== undefined) {
+          localStorage.setItem(HISTORY_KEY, historyData);
+        }
+      } catch (restoreError) {
+        console.error("削除失敗後のデータ復旧にも失敗しました。", restoreError);
+      }
+      showDialogError("#delete-error", "削除できませんでした。ブラウザーの保存領域を確認してください。");
+      return;
+    }
+
+    suppressScrollSave = true;
+    resetCurrentState();
+    pendingNewHistory = false;
+    undoStack.length = 0;
+    redoStack.length = 0;
+    undoSnapshot = serializeCurrentState();
+    appDialog.close();
+    setSaveMessage("データを削除しました", "saved");
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        suppressScrollSave = false;
+      });
+    });
+  }
+
+  gridElement.addEventListener("click", (event) => {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
+    if (event.button !== 0) return;
+    const cell = event.target.closest(".cell");
+    if (!cell) return;
+
+    const row = Number(cell.dataset.row);
+    const column = Number(cell.dataset.column);
+    const coordinate = `${row},${column}`;
+    applyPaintToCell(row, column);
+
+    growAtBoundary(row, column);
+    updateSummary();
+    scheduleSave(true);
+  });
+
+  gridElement.addEventListener("pointerdown", (event) => {
+    const cell = event.target.closest(".cell");
+    if (!cell || event.button !== 0) return;
+    const row = Number(cell.dataset.row);
+    const column = Number(cell.dataset.column);
+    const existing = filledCells.get(`${row},${column}`);
+    window.clearTimeout(strokeSummaryTimer);
+    strokeSummaryTimer = 0;
+    strokeSummary.hidden = true;
+    strokeSummary.classList.remove("is-active");
+    pointerStroke = {
+      pointerId: event.pointerId,
+      anchor: { row, column },
+      last: { row, column },
+      ruler: rulerMode,
+      rectangle: rectangleMode,
+      rectangleSizeMode,
+      previewCells: [],
+      axis: null,
+      isStroke: false,
+      changed: false,
+      paintedCells: new Set(),
+      erasedCells: new Set(),
+      erase: Boolean(existing) && (
+        paintedCellMode === "classic" &&
+        existing.color === activeColor &&
+        existing.texture === activeTexture
+      ),
+    };
+  });
+
+  gridScroll.addEventListener("pointerdown", startGridPan);
+  gridScroll.addEventListener("scroll", () => {
+    if (!suppressScrollSave) scheduleSave();
+    scheduleOverviewViewportRender();
+  }, { passive: true });
+  gridScroll.addEventListener("auxclick", (event) => {
+    if (event.button === 1) event.preventDefault();
+  });
+  document.addEventListener("pointermove", handlePointerMove);
+  document.addEventListener("pointerup", finishPointerStroke);
+  document.addEventListener("pointercancel", finishPointerStroke);
+  document.addEventListener("keydown", (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || appDialog.open) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("input, textarea, select, [contenteditable='true']")
+    ) {
+      return;
+    }
+
+    const key = event.key.toLowerCase();
+    const isUndo = key === "z" && !event.shiftKey;
+    const isRedo = key === "y" || (key === "z" && event.shiftKey);
+    if (!isUndo && !isRedo) return;
+    const stack = isUndo ? undoStack : redoStack;
+    if (stack.length === 0 || pointerStroke || gridPan) return;
+    event.preventDefault();
+    restoreUndoStep(
+      stack,
+      isUndo ? redoStack : undoStack,
+      isUndo ? "元に戻す" : "やり直す",
+    );
+  });
+
+  rulerToggle.addEventListener("click", () => {
+    rulerMode = !rulerMode;
+    rulerToggle.setAttribute("aria-pressed", String(rulerMode));
+    gridScroll.classList.toggle("is-ruler-mode", rulerMode);
+    if (rulerMode) {
+      rectangleMode = false;
+      rectangleToggle.setAttribute("aria-pressed", "false");
+    }
+  });
+
+  rectangleToggle.addEventListener("click", () => {
+    rectangleMode = !rectangleMode;
+    rectangleToggle.setAttribute("aria-pressed", String(rectangleMode));
+    if (rectangleMode) {
+      rulerMode = false;
+      rulerToggle.setAttribute("aria-pressed", "false");
+      gridScroll.classList.remove("is-ruler-mode");
+    }
+  });
+
+  rectangleSizeModeSelect.addEventListener("change", () => {
+    rectangleSizeMode = rectangleSizeModeSelect.value === "inner" ? "inner" : "outer";
+    rectangleSizeModeSelect.value = rectangleSizeMode;
+  });
+
+  colorOptions.addEventListener("click", (event) => {
+    const removeButton = event.target.closest(".remove-custom-color");
+    if (removeButton) {
+      const color = removeButton.dataset.color;
+      const customColorIndex = customColors.indexOf(color);
+      if (customColorIndex < 0) return;
+      customColors.splice(customColorIndex, 1);
+      paintColors.delete(color);
+      if (activeColor === color) activeColor = DEFAULT_COLOR;
+      renderColorOptions();
+      scheduleSave(true);
+      return;
+    }
+    const option = event.target.closest(".color-option");
+    if (!option || !paintColors.has(option.dataset.color)) return;
+    activeColor = option.dataset.color;
+    updateColorSelection();
+    scheduleSave(true);
+  });
+
+  addCustomColorButton.addEventListener("click", () => {
+    const color = customColorPicker.value.toLowerCase();
+    if (!paintColors.has(color)) {
+      if (customColors.length >= 30) {
+        setSaveMessage("追加できる任意色は30色までです", "error");
+        return;
+      }
+      customColors.push(color);
+      paintColors.add(color);
+    }
+    activeColor = color;
+    renderColorOptions();
+    scheduleSave(true);
+  });
+
+  textureMode.addEventListener("change", () => {
+    if (!TEXTURES.has(textureMode.value)) return;
+    activeTexture = textureMode.value;
+    scheduleSave(true);
+  });
+
+  paintedCellModeSelect.addEventListener("change", () => {
+    if (!PAINTED_CELL_MODES.has(paintedCellModeSelect.value)) return;
+    paintedCellMode = paintedCellModeSelect.value;
+    scheduleSave(true);
+  });
+
+  cellSizeInput.addEventListener("input", () => {
+    pendingCellSize = Number(cellSizeInput.value);
+    cellSizeValue.textContent = `${pendingCellSize}px`;
+    if (cellSizeFrame) return;
+    cellSizeFrame = window.requestAnimationFrame(() => {
+      cellSizeFrame = 0;
+      if (pendingCellSize === cellSize) return;
+      const center = captureGridCenter();
+      cellSize = pendingCellSize;
+      const changed = fitGridToViewport();
+      if (changed) syncGridDimensions();
+      preserveGridCenter(center);
+      updateGridCenterMarker();
+      scheduleOverviewViewportRender();
+      scheduleSave(true);
+    });
+  });
+
+  notesEditor.addEventListener("input", () => {
+    updateMarkdownPreview();
+    scheduleSave(true);
+  });
+
+  notesEditor.addEventListener("focus", () => {
+    setNotesEditing(true);
+  });
+
+  notesEditor.addEventListener("blur", () => {
+    updateMarkdownPreview();
+    setNotesEditing(false);
+  });
+
+  markdownPreview.addEventListener("click", (event) => {
+    if (event.target.closest("a")) return;
+    setNotesEditing(true);
+    notesEditor.focus();
+  });
+
+  markdownPreview.addEventListener("keydown", (event) => {
+    if (event.target.closest("a")) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setNotesEditing(true);
+      notesEditor.focus();
+    }
+  });
+
+  document.querySelector("#center-grid").addEventListener("click", () => centerGridInViewport());
+  document.querySelector("#optimize-grid").addEventListener("click", optimizeGridToViewport);
+
+  document.querySelector("#show-help").addEventListener("click", () => {
+    openDialog("help", "使い方");
+  });
+
+  document.querySelector("#show-notice").addEventListener("click", () => {
+    openDialog("notice", "ご利用上の注意");
+  });
+
+  document.querySelector("#acknowledge-notice").addEventListener("click", acknowledgeUsageNotice);
+
+  document.querySelector("#show-history").addEventListener("click", () => {
+    openDialog("history", "履歴");
+  });
+
+  document.querySelector("#show-data").addEventListener("click", () => {
+    openDialog("data", "データの入出力");
+  });
+
+  document.querySelector("#show-reset").addEventListener("click", () => {
+    openDialog("reset", "リセット方法");
+  });
+
+  document.querySelector("#show-delete").addEventListener("click", () => {
+    openDialog("delete", "全データ削除");
+  });
+
+  document.querySelector("#close-dialog").addEventListener("click", () => {
+    appDialog.close();
+  });
+
+  document.querySelectorAll("[data-close-dialog]").forEach((button) => {
+    button.addEventListener("click", () => appDialog.close());
+  });
+
+  document.querySelector("#confirm-reset").addEventListener("click", resetWithHistory);
+  document.querySelector("#confirm-reset-without-history").addEventListener("click", resetWithoutHistory);
+  confirmDeleteButton.addEventListener("click", deleteAllData);
+  document.querySelector("#export-data").addEventListener("click", exportBackup);
+  document.querySelector("#choose-import").addEventListener("click", () => {
+    importFileInput.click();
+  });
+  importFileInput.addEventListener("change", loadImportFile);
+  confirmImportButton.addEventListener("click", importBackup);
+
+  deleteConfirmInput.addEventListener("input", () => {
+    confirmDeleteButton.disabled = deleteConfirmInput.value !== DELETE_CONFIRMATION_TEXT;
+  });
+
+  appDialog.addEventListener("click", (event) => {
+    if (event.target === appDialog) appDialog.close();
+  });
+
+  appDialog.addEventListener("close", () => {
+    deleteConfirmInput.value = "";
+    confirmDeleteButton.disabled = true;
+  });
+
+  loadSavedGrid();
+  renderTextureOptions();
+  const dimensionsChanged = syncCurrentStateView();
+  undoSnapshot = serializeCurrentState();
+  if (dimensionsChanged) scheduleSave();
+  showUsageNoticeIfNeeded();
+
+  window.addEventListener("resize", () => {
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(() => {
+      const position = {
+        scrollLeft: gridScroll.scrollLeft,
+        scrollTop: gridScroll.scrollTop,
+      };
+      const dimensionsChanged = fitGridToViewport(position);
+      if (dimensionsChanged) {
+        syncGridDimensions();
+      }
+      gridScroll.scrollLeft = position.scrollLeft;
+      gridScroll.scrollTop = position.scrollTop;
+      const trimmed = trimEmptyGridOutsideViewport(position);
+      scheduleOverviewViewportRender();
+      if (dimensionsChanged || trimmed) {
+        scheduleSave();
+      }
+    }, 120);
+  });
+
+  gridScroll.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") gridScroll.blur();
+  });
+})();

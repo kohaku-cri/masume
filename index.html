@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f3ef">
+    <meta name="description" content="マス目は、色や質感を選んで自由に描ける無料のドットグリッドツールです。枠線矩形やメモ、JSON保存にも対応しています。">
+    <meta name="robots" content="index,follow">
+    <meta property="og:type" content="website">
+    <meta property="og:locale" content="ja_JP">
+    <meta property="og:title" content="マス目 — フリードットグリッド">
+    <meta property="og:description" content="色や質感を選んで自由に描けるドットグリッドツール。枠線矩形やメモ、JSON保存にも対応。">
+    <meta name="twitter:card" content="summary">
+    <title>マス目 — 無料のドットグリッド描画ツール</title>
+    <link rel="icon" type="image/svg+xml" href="logo.svg">
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="マス目 ホーム">
+          <img class="brand-mark" src="logo.svg" alt="" aria-hidden="true">
+          <span>masume<span class="brand-dot">.</span></span>
+        </a>
+        <div class="topbar-tools">
+          <nav class="app-actions" aria-label="アプリ操作">
+            <button class="topbar-button" id="show-help" type="button">使い方</button>
+            <button class="topbar-button" id="show-notice" type="button" aria-label="利用上の注意" title="利用上の注意">
+              <span class="notice-label-full">利用上の注意</span>
+              <span class="notice-label-short" aria-hidden="true">注意</span>
+            </button>
+            <button class="topbar-button" id="show-history" type="button">履歴</button>
+            <button class="topbar-button" id="show-data" type="button">データ</button>
+            <button class="topbar-button" id="show-reset" type="button">リセット</button>
+            <button class="topbar-button is-danger" id="show-delete" type="button">全データ削除</button>
+          </nav>
+          <div class="save-state" aria-live="polite">
+            <span class="save-indicator" aria-hidden="true"></span>
+            <span id="save-status">この端末に自動保存</span>
+          </div>
+        </div>
+      </header>
+
+      <section class="workspace" aria-labelledby="page-title">
+        <div class="intro">
+          <p class="eyebrow">FREEFORM GRID</p>
+          <h1 id="page-title">アイデアを、マス目に。</h1>
+          <p class="description">マスをクリックして、自由に描こう。</p>
+        </div>
+
+        <div class="toolbar" aria-label="グリッド情報">
+          <div class="grid-summary">
+            <span class="grid-size" id="grid-size">20 × 20</span>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <span class="color-count"><span class="count-swatch" aria-hidden="true"></span><span id="filled-count">0</span> マス</span>
+          </div>
+          <div class="toolbar-actions">
+            <button class="toolbar-action center-button" id="center-grid" type="button" aria-label="グリッドの中心へ戻る">
+              <span class="center-icon" aria-hidden="true"></span>中央へ
+            </button>
+            <button class="toolbar-action optimize-button" id="optimize-grid" type="button">マス数を最適化</button>
+          </div>
+        </div>
+
+        <div class="content-layout">
+          <div class="grid-frame">
+            <div class="drawing-tools" aria-label="描画設定">
+              <div class="color-control">
+                <span class="control-label">塗る色</span>
+                <div class="color-options" id="color-options" role="group" aria-label="塗る色"></div>
+                <div class="custom-color-control">
+                  <input id="custom-color-picker" type="color" value="#7c6de2" aria-label="追加する色を選ぶ">
+                  <button class="add-color-button" id="add-custom-color" type="button">追加</button>
+                </div>
+              </div>
+              <div class="paint-settings">
+                <div class="rectangle-tool-group" role="group" aria-label="枠線矩形ツール">
+                  <button class="ruler-toggle" id="rectangle-toggle" type="button" aria-pressed="false" title="ドラッグして枠線だけの矩形を描く">
+                    □ 枠線矩形
+                  </button>
+                  <label class="rectangle-size-control" for="rectangle-size-mode">
+                    <span class="control-label" title="枠線矩形のサイズ基準">基準</span>
+                    <select id="rectangle-size-mode" aria-label="枠線矩形のサイズ基準">
+                      <option value="outer">枠線込み</option>
+                      <option value="inner">内側</option>
+                    </select>
+                  </label>
+                </div>
+                <button class="ruler-toggle" id="ruler-toggle" type="button" aria-pressed="false">
+                  <span aria-hidden="true">✛</span>十字定規
+                </button>
+                <label class="colored-cell-control" for="painted-cell-mode">
+                  <span class="control-label">再クリック動作</span>
+                  <select id="painted-cell-mode" aria-label="色つきマスを再クリックしたときの動作">
+                    <option value="classic">同色なら消去・別色なら塗替</option>
+                    <option value="overwrite">常に塗り替え</option>
+                  </select>
+                </label>
+                <label class="size-control" for="cell-size">
+                  <span class="control-label">マスのサイズ</span>
+                  <input id="cell-size" type="range" min="16" max="64" step="2" value="32">
+                  <output id="cell-size-value" for="cell-size">32px</output>
+                </label>
+                <label class="texture-control" for="texture-mode">
+                  <span class="control-label">質感</span>
+                  <select id="texture-mode" aria-label="塗る質感"></select>
+                </label>
+              </div>
+            </div>
+            <div class="grid-stage">
+              <div class="grid-scroll" id="grid-scroll" tabindex="0" aria-label="グリッド。クリックで塗り、マウスホイールボタンを押したままドラッグすると移動できます。">
+                <div class="grid" id="grid" role="group" aria-label="描画グリッド"></div>
+              </div>
+              <div class="stroke-summary" id="stroke-summary" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+              <div class="canvas-overview">
+                <span>全体プレビュー</span>
+                <canvas id="canvas-preview" width="160" height="88" role="img" aria-label="色つきマスと表示範囲の簡易プレビュー"></canvas>
+              </div>
+            </div>
+            <div class="grid-footer">
+              <span><kbd>クリック</kbd> 塗る・戻す</span>
+              <span><kbd>ドラッグ</kbd> 塗る・消す</span>
+              <span><kbd>ホイール長押し</kbd> 移動・拡張</span>
+            </div>
+          </div>
+
+          <section class="notes-panel" id="notes-panel" aria-labelledby="notes-title">
+            <div class="notes-header">
+              <h2 id="notes-title">メモ</h2>
+              <span id="notes-mode-hint">クリックして編集</span>
+            </div>
+            <textarea class="notes-editor" id="notes-editor" aria-label="Markdownメモ" placeholder="# アイデアメモ&#10;&#10;**太字** やリストも使えます。"></textarea>
+            <div class="markdown-preview" id="markdown-preview" tabindex="0" aria-label="Markdown表示。クリックまたはEnterキーで編集できます。">
+              <p class="preview-empty">クリックしてメモを入力</p>
+            </div>
+          </section>
+        </div>
+      </section>
+      <footer class="footer">
+        <span>AIコーディング</span>
+        <a href="https://github.com/your-username/your-repository" target="_blank" rel="noopener noreferrer">GitHub ソースコード</a>
+      </footer>
+    </main>
+
+    <dialog class="app-dialog" id="app-dialog" aria-labelledby="dialog-title">
+      <div class="dialog-card">
+        <header class="dialog-header">
+          <div>
+            <p class="dialog-eyebrow">MASUME</p>
+            <h2 id="dialog-title">使い方</h2>
+          </div>
+          <button class="dialog-close" id="close-dialog" type="button" aria-label="閉じる">×</button>
+        </header>
+
+        <div class="dialog-content">
+          <section data-dialog-panel="notice" hidden>
+            <p class="notice-intro">ご利用前に、以下の点をご確認ください。</p>
+            <ul class="notice-list">
+              <li><strong>データの保持性・安定性</strong><span>データの保存・保持やアプリの安定動作を保証するものではありません。ブラウザーのデータ消去などにより、データが失われる可能性があります。</span></li>
+              <li><strong>テスト状況</strong><span>AIによるコーディングで作成しており、十分なテストは行っていません。予期しない不具合が起きる可能性があります。</span></li>
+              <li><strong>外部送信</strong><span>グリッドやメモなどのアプリ内データを外部送信する機能はありません。外部リンクを開いた場合は、各サイトに接続します。</span></li>
+              <li><strong>アナリティクス</strong><span>当サイトでは、訪問者のプライバシー保護のため、Cloudflare Web Analyticsを利用してアクセス解析を行っています。</span></li>
+            </ul>
+            <p class="dialog-note">大切なデータは、データメニューから定期的にJSONで書き出して保管してください。</p>
+            <p class="dialog-error" id="notice-error" role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button class="primary-button" id="acknowledge-notice" type="button">確認して閉じる</button>
+            </div>
+            <p class="dialog-note">確認後は次回から自動表示されません。いつでもヘッダーの「利用上の注意」から再確認できます。</p>
+          </section>
+
+          <section data-dialog-panel="help">
+            <ul class="help-list">
+              <li><strong>描く</strong><span>色と質感を選んでマスをクリック。色つきマスを再クリックしたときの動作は「再クリック動作」から選べます。「枠線矩形」を選んでドラッグすると、サイズを確認しながら枠線だけの矩形を描けます。</span></li>
+              <li><strong>矩形の寸法</strong><span>「枠線込み」はドラッグ範囲の外寸を表示します。「内側」はドラッグ範囲を内寸とし、その外側に1マス幅の枠線を作ります。</span></li>
+              <li><strong>取り消し・やり直し</strong><span>直近30操作はCtrl+Zで取り消し、Ctrl+Yでやり直せます。メモの入力中は文字入力の取り消し・やり直しが優先されます。</span></li>
+              <li><strong>連続で塗る・消す</strong><span>空のマスから押したままドラッグすると連続で塗れ、描画中はマス数をリアルタイムで表示します。色つきのマスから始めると、通った色つきマスを消せます。</span></li>
+              <li><strong>キャンバス移動</strong><span>マウスホイールを押したままドラッグ。外周まで動かすとマスが自動追加されます。</span></li>
+              <li><strong>十字定規</strong><span>モードをオンにしてドラッグすると、最初の動きに合わせて縦または横の直線を引けます。</span></li>
+              <li><strong>広げる</strong><span>ホイールを押したまま外周へ移動するとグリッドが自動で広がります。</span></li>
+              <li><strong>中心・整理</strong><span>「中央へ」で固定された中心に戻ります。最適化しても色つきマスとその周囲4マスは保持します。</span></li>
+              <li><strong>サイズ</strong><span>マスの大きさ（16〜64px）と表示位置は自動保存。画面サイズ変更時は画面外の空白マスを整理し、色つきのマスは保持します。</span></li>
+              <li><strong>色と質感</strong><span>代表色10色と任意色、12種類の質感を選べます。任意色はパレットから削除できます。設定はこれから塗るマスに適用されます。</span></li>
+              <li><strong>メモ</strong><span>クリックしてMarkdownを入力し、欄からフォーカスを外すと整形表示に切り替わります。</span></li>
+              <li><strong>リセット・削除</strong><span>「履歴を保持してリセット」は現在の状態を履歴に保存し、「保存せずリセット」は確認後に現在の状態を履歴へ追加せず初期化します。どちらもリセット後の最初の編集時に「新規」を履歴に記録します。「全データ削除」は保存データと履歴を削除します。</span></li>
+              <li><strong>履歴とデータ</strong><span>履歴名の変更・個別削除ができます。リセット後は最初の編集時に「新規」を履歴に記録します。「データ」からJSONを書き出し、あとで読み込めます。</span></li>
+            </ul>
+            <p class="markdown-hint">対応記法: 見出し、太字・斜体、リスト、引用、コード、リンク</p>
+          </section>
+
+          <section data-dialog-panel="reset" hidden>
+            <p>リセット前の状態を履歴に保存して初期状態に戻します。表示もキャンバス中央に戻ります。</p>
+            <p class="dialog-note">履歴は直近20件まで保存され、あとから復元できます。</p>
+            <p class="dialog-note">「保存せずリセット」は現在の状態を履歴に追加しません。リセット後に最初の編集を行うと、その時点の「新規」を履歴に記録します。実行前に確認が表示されます。</p>
+            <p class="dialog-error" id="reset-error" role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button class="secondary-button" type="button" data-close-dialog>キャンセル</button>
+              <button class="primary-button" id="confirm-reset" type="button">履歴を保持してリセット</button>
+            </div>
+            <div class="dialog-actions">
+              <button class="danger-button" id="confirm-reset-without-history" type="button">保存せずリセット</button>
+            </div>
+          </section>
+
+          <section data-dialog-panel="history" hidden>
+            <p class="dialog-note">復元時は現在の状態も履歴に残します。不要な履歴は個別に削除できます。</p>
+            <p class="dialog-error" id="history-error" role="alert" hidden></p>
+            <div class="history-list" id="history-list"></div>
+          </section>
+
+          <section data-dialog-panel="data" hidden>
+            <p>塗ったマス、グリッドのサイズと位置、色・質感・任意色、メモ、履歴をJSONファイルに保存したり、読み込んだりできます。</p>
+            <div class="data-actions">
+              <button class="secondary-button" id="export-data" type="button">JSONを書き出す</button>
+              <button class="secondary-button" id="choose-import" type="button">JSONを選択</button>
+              <input id="import-file" type="file" accept=".json,application/json" hidden>
+            </div>
+            <p class="import-file-name" id="import-file-name">ファイル未選択</p>
+            <p class="import-summary" id="import-summary" hidden></p>
+            <p class="dialog-error" id="data-error" role="alert" hidden></p>
+            <p class="dialog-note">インポートすると、現在のデータと履歴がファイルの内容に置き換わります。</p>
+            <div class="dialog-actions">
+              <button class="primary-button" id="confirm-import" type="button" disabled>読み込んで置き換える</button>
+            </div>
+          </section>
+
+          <section data-dialog-panel="delete" hidden>
+            <p><strong>グリッド、色・質感・サイズ、メモ、履歴など、すべての保存データを削除します。</strong>この操作は取り消せません。削除後はキャンバス中央に戻ります。</p>
+            <label class="delete-confirm-label" for="delete-confirm-input">確認のため「delete all」と入力してください。</label>
+            <input id="delete-confirm-input" class="delete-confirm-input" type="text" autocomplete="off" spellcheck="false">
+            <p class="dialog-error" id="delete-error" role="alert" hidden></p>
+            <div class="dialog-actions">
+              <button class="secondary-button" type="button" data-close-dialog>キャンセル</button>
+              <button class="danger-button" id="confirm-delete" type="button" disabled>全データを削除する</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </dialog>
+  </body>
+</html>
