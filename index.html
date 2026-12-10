@@ -112,7 +112,7 @@
               </div>
             </div>
             <div class="grid-stage">
-              <div class="grid-scroll" id="grid-scroll" tabindex="0" aria-label="グリッド。クリックで塗り、マウスホイールボタンを押したままドラッグすると移動できます。">
+              <div class="grid-scroll" id="grid-scroll" tabindex="0" aria-label="グリッド。クリックで塗り、マウスホイールで拡大縮小、ホイールボタンを押したままドラッグすると移動できます。">
                 <div class="grid" id="grid" role="group" aria-label="描画グリッド"></div>
               </div>
               <div class="stroke-summary" id="stroke-summary" role="status" aria-live="polite" aria-atomic="true" hidden></div>
@@ -124,6 +124,7 @@
             <div class="grid-footer">
               <span><kbd>クリック</kbd> 塗る・戻す</span>
               <span><kbd>ドラッグ</kbd> 塗る・消す</span>
+              <span><kbd>ホイール</kbd> 拡大・縮小</span>
               <span><kbd>ホイール長押し</kbd> 移動・拡張</span>
             </div>
           </div>
@@ -181,11 +182,11 @@
               <li><strong>矩形の寸法</strong><span>「枠線込み」はドラッグ範囲の外寸を表示します。「内側」はドラッグ範囲を内寸とし、その外側に1マス幅の枠線を作ります。</span></li>
               <li><strong>取り消し・やり直し</strong><span>直近30操作はCtrl+Zで取り消し、Ctrl+Yでやり直せます。メモの入力中は文字入力の取り消し・やり直しが優先されます。</span></li>
               <li><strong>連続で塗る・消す</strong><span>空のマスから押したままドラッグすると連続で塗れ、描画中はマス数をリアルタイムで表示します。色つきのマスから始めると、通った色つきマスを消せます。</span></li>
-              <li><strong>キャンバス移動</strong><span>マウスホイールを押したままドラッグ。外周まで動かすとマスが自動追加されます。</span></li>
+              <li><strong>ズーム・移動</strong><span>マウスホイールで拡大縮小し、カーソル位置を中心に表示します。ホイールボタンを押したままドラッグすると移動でき、外周まで動かすとマスが自動追加されます。</span></li>
               <li><strong>十字定規</strong><span>モードをオンにしてドラッグすると、最初の動きに合わせて縦または横の直線を引けます。</span></li>
-              <li><strong>広げる</strong><span>ホイールを押したまま外周へ移動するとグリッドが自動で広がります。</span></li>
+              <li><strong>広げる</strong><span>ホイールボタンを押したまま外周へ移動するとグリッドが自動で広がります。</span></li>
               <li><strong>中心・整理</strong><span>「中央へ」で固定された中心に戻ります。最適化しても色つきマスとその周囲4マスは保持します。</span></li>
-              <li><strong>サイズ</strong><span>マスの大きさ（16〜64px）と表示位置は自動保存。画面サイズ変更時は画面外の空白マスを整理し、色つきのマスは保持します。</span></li>
+              <li><strong>サイズ</strong><span>マスの大きさ（16〜64px）はスライダーまたはマウスホイールで調節でき、自動保存されます。画面サイズ変更時は画面外の空白マスを整理し、色つきのマスは保持します。</span></li>
               <li><strong>色と質感</strong><span>代表色10色と任意色、12種類の質感を選べます。任意色はパレットから削除できます。設定はこれから塗るマスに適用されます。</span></li>
               <li><strong>メモ</strong><span>クリックしてMarkdownを入力し、欄からフォーカスを外すと整形表示に切り替わります。</span></li>
               <li><strong>リセット・削除</strong><span>リセットすると現在の内容を初期状態に戻します。残したい内容は事前にセーブしてください。「全データ削除」は自動保存とすべてのセーブを削除します。</span></li>

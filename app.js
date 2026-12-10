@@ -629,6 +629,51 @@
     };
   }
 
+  function captureGridPoint(clientX, clientY) {
+    const metrics = getGridMetrics();
+    const bounds = gridScroll.getBoundingClientRect();
+    const offsetX = clientX - bounds.left - gridScroll.clientLeft;
+    const offsetY = clientY - bounds.top - gridScroll.clientTop;
+    return {
+      column: (gridScroll.scrollLeft + offsetX - metrics.paddingLeft) /
+        (cellSize + metrics.columnGap),
+      row: (gridScroll.scrollTop + offsetY - metrics.paddingTop) /
+        (cellSize + metrics.rowGap),
+      offsetX,
+      offsetY,
+    };
+  }
+
+  function setCellSize(nextSize, focalPoint = null) {
+    if (nextSize === cellSize) return;
+    const center = focalPoint ? null : captureGridCenter();
+    cellSize = nextSize;
+    const position = {
+      scrollLeft: gridScroll.scrollLeft,
+      scrollTop: gridScroll.scrollTop,
+    };
+    const dimensionsChanged = fitGridToViewport(position);
+    if (dimensionsChanged) syncGridDimensions();
+    if (focalPoint) {
+      const metrics = getGridMetrics();
+      gridScroll.scrollLeft = Math.max(
+        0,
+        metrics.paddingLeft + focalPoint.column * (cellSize + metrics.columnGap) -
+          focalPoint.offsetX,
+      );
+      gridScroll.scrollTop = Math.max(
+        0,
+        metrics.paddingTop + focalPoint.row * (cellSize + metrics.rowGap) -
+          focalPoint.offsetY,
+      );
+    } else {
+      preserveGridCenter(center);
+    }
+    updateGridCenterMarker();
+    scheduleOverviewViewportRender();
+    scheduleSave(true);
+  }
+
   function preserveGridCenter(center) {
     const metrics = getGridMetrics();
     const columnStep = cellSize + metrics.columnGap;
@@ -2311,6 +2356,19 @@
     if (!suppressScrollSave) scheduleSave();
     scheduleOverviewViewportRender();
   }, { passive: true });
+  gridScroll.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    if (event.deltaY === 0) return;
+    const nextSize = Math.max(
+      MIN_CELL_SIZE,
+      Math.min(MAX_CELL_SIZE, cellSize + (event.deltaY < 0 ? 2 : -2)),
+    );
+    if (nextSize !== cellSize) {
+      setCellSize(nextSize, captureGridPoint(event.clientX, event.clientY));
+      cellSizeInput.value = String(cellSize);
+      cellSizeValue.textContent = `${cellSize}px`;
+    }
+  }, { passive: false });
   gridScroll.addEventListener("auxclick", (event) => {
     if (event.button === 1) event.preventDefault();
   });
@@ -2419,14 +2477,7 @@
     cellSizeFrame = window.requestAnimationFrame(() => {
       cellSizeFrame = 0;
       if (pendingCellSize === cellSize) return;
-      const center = captureGridCenter();
-      cellSize = pendingCellSize;
-      const changed = fitGridToViewport();
-      if (changed) syncGridDimensions();
-      preserveGridCenter(center);
-      updateGridCenterMarker();
-      scheduleOverviewViewportRender();
-      scheduleSave(true);
+      setCellSize(pendingCellSize);
     });
   });
 
