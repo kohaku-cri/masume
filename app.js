@@ -1568,11 +1568,13 @@
         throw new Error("取り消し履歴の形式が不正です。");
       }
       syncCurrentStateView();
+      updateActiveSaveDisplay();
     } catch (error) {
       console.error(`${actionLabel}操作に失敗しました。`, error);
       try {
         applySavedState(JSON.parse(previousSnapshot));
         syncCurrentStateView();
+        updateActiveSaveDisplay();
       } catch (restoreError) {
         console.error("操作前の状態を復旧できませんでした。", restoreError);
       }
@@ -1600,6 +1602,11 @@
     saveTimer = window.setTimeout(() => {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshotCurrentState()));
+        if (activeSaveId) {
+          localStorage.setItem(ACTIVE_SAVE_KEY, activeSaveId);
+        } else {
+          localStorage.removeItem(ACTIVE_SAVE_KEY);
+        }
         setSaveMessage("この端末に自動保存", "saved");
       } catch (error) {
         console.error("グリッドとメモを保存できませんでした。", error);
@@ -1614,7 +1621,7 @@
       saved &&
       Number.isInteger(saved.version) &&
       saved.version >= 2 &&
-      saved.version <= 11 &&
+      saved.version <= 12 &&
       Array.isArray(saved.cells);
     const paletteColors = new Set(PRESET_COLORS.map(({ value }) => value));
     if (saved && Array.isArray(saved.customColors)) {
@@ -1671,6 +1678,10 @@
         new Set(saved.cellMarks.map(([coordinate]) => coordinate)).size ===
           saved.cellMarks.length
       );
+    const hasValidActiveSaveId = !saved ||
+      saved.activeSaveId === undefined ||
+      saved.activeSaveId === null ||
+      (typeof saved.activeSaveId === "string" && saved.activeSaveId.length <= 120);
     return Boolean(
       saved &&
       Number.isSafeInteger(saved.rows) &&
@@ -1687,6 +1698,7 @@
       hasValidPaletteOrder &&
       hasValidMazeWalls &&
       hasValidCellMarks &&
+      hasValidActiveSaveId &&
       (hasLegacyCells || hasColorCells)
     );
   }
@@ -1697,7 +1709,7 @@
 
     rows = saved.rows;
     columns = saved.columns;
-    activeSaveId = null;
+    activeSaveId = typeof saved.activeSaveId === "string" ? saved.activeSaveId : null;
     centerRow = saved.version >= 7 ? saved.centerRow : Math.floor(rows / 2);
     centerColumn = saved.version >= 7 ? saved.centerColumn : Math.floor(columns / 2);
     cellSize = DEFAULT_CELL_SIZE;
@@ -1821,7 +1833,8 @@
         }
       }
       const saves = readSaves();
-      activeSaveId = localStorage.getItem(ACTIVE_SAVE_KEY);
+      const storedActiveSaveId = localStorage.getItem(ACTIVE_SAVE_KEY);
+      if (storedActiveSaveId !== null) activeSaveId = storedActiveSaveId;
       if (!saves.some((entry) => entry.id === activeSaveId)) {
         activeSaveId = null;
         localStorage.removeItem(ACTIVE_SAVE_KEY);
@@ -1966,7 +1979,7 @@
 
   function snapshotCurrentState() {
     return {
-      version: 11,
+      version: 12,
       rows,
       columns,
       centerRow,
@@ -1981,6 +1994,7 @@
       paletteOrder,
       mazeWalls: Array.from(mazeWalls),
       cellMarks: Array.from(cellMarks.entries()),
+      activeSaveId,
       cells: Array.from(filledCells.entries()).map(([coordinate, paint]) => [
         coordinate,
         paint.color,
