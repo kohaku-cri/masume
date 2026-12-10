@@ -55,6 +55,7 @@
   const DEFAULT_TEXTURE = "solid";
   const DEFAULT_PAINTED_CELL_MODE = "classic";
   const PAINTED_CELL_MODES = new Set(["classic", "overwrite"]);
+  const MAZE_DIRECTIONS = new Set(["auto", "north", "east", "south", "west"]);
   const TEXTURES = new Set(TEXTURE_OPTIONS.map(({ value }) => value));
   const COLOR_HEX_PATTERN = /^#[0-9a-f]{6}$/i;
   const HTML_ESCAPES = {
@@ -74,6 +75,9 @@
   const overviewContext = overviewCanvas.getContext("2d");
   const strokeSummary = document.querySelector("#stroke-summary");
   const rectangleToggle = document.querySelector("#rectangle-toggle");
+  const mazeToggle = document.querySelector("#maze-toggle");
+  const mazeDirectionSelect = document.querySelector("#maze-direction");
+  const mazeWallActionSelect = document.querySelector("#maze-wall-action");
   const rectangleSizeModeSelect = document.querySelector("#rectangle-size-mode");
   const saveState = document.querySelector(".save-state");
   const saveStatus = document.querySelector("#save-status");
@@ -104,6 +108,7 @@
   const activeSaveDisplay = document.querySelector("#active-save");
   const overwriteSaveButton = document.querySelector("#overwrite-save");
   const filledCells = new Map();
+  const mazeWalls = new Set();
   const paintColors = new Set(PRESET_COLORS.map((color) => color.value));
   let customColors = [];
   let paletteOrder = PRESET_COLORS.map(({ value }) => value);
@@ -118,6 +123,9 @@
   let activeSaveId = null;
   let rulerMode = false;
   let rectangleMode = false;
+  let mazeMode = false;
+  let mazeDirection = "auto";
+  let mazeWallAction = "wall";
   let rectangleSizeMode = "outer";
   let pointerStroke = null;
   let undoSnapshot = null;
@@ -161,6 +169,27 @@
       maxColumn,
     };
     return filledBounds;
+  }
+
+  function getContentBounds() {
+    const bounds = { ...getFilledBounds() };
+    for (const edge of mazeWalls) {
+      const match = /^([hv]):(\d+),(\d+)$/.exec(edge);
+      if (!match) continue;
+      const row = match[1] === "h"
+        ? Math.min(Number(match[2]), rows - 1)
+        : Number(match[2]);
+      const column = match[1] === "v"
+        ? Math.min(Number(match[3]), columns - 1)
+        : Number(match[3]);
+      bounds.minRow = bounds.minRow < 0 ? row : Math.min(bounds.minRow, row);
+      bounds.minColumn = bounds.minColumn < 0
+        ? column
+        : Math.min(bounds.minColumn, column);
+      bounds.maxRow = Math.max(bounds.maxRow, row);
+      bounds.maxColumn = Math.max(bounds.maxColumn, column);
+    }
+    return bounds;
   }
 
   function includeFilledCell(row, column) {
@@ -407,6 +436,56 @@
     textureMode.value = activeTexture;
   }
 
+  function getMazeEdgesForCell(row, column) {
+    return {
+      north: `h:${row},${column}`,
+      east: `v:${row},${column + 1}`,
+      south: `h:${row + 1},${column}`,
+      west: `v:${row},${column}`,
+    };
+  }
+
+  function updateCellMazeWalls(row, column) {
+    if (row < 0 || row >= rows || column < 0 || column >= columns) return;
+    const cell = gridElement.children[row * columns + column];
+    if (!cell) return;
+    cell.querySelectorAll(".maze-wall").forEach((wall) => wall.remove());
+    const edges = getMazeEdgesForCell(row, column);
+    Object.entries(edges).forEach(([direction, key]) => {
+      if (!mazeWalls.has(key)) return;
+      const wall = document.createElement("span");
+      wall.className = `maze-wall maze-wall-${direction}`;
+      wall.setAttribute("aria-hidden", "true");
+      cell.append(wall);
+    });
+  }
+
+  function applyMazeEdge(key, isWall) {
+    const changed = isWall ? !mazeWalls.has(key) : mazeWalls.has(key);
+    if (!changed) return false;
+    if (isWall) mazeWalls.add(key);
+    else mazeWalls.delete(key);
+    const match = /^([hv]):(\d+),(\d+)$/.exec(key);
+    if (match) {
+      const row = Number(match[2]);
+      const column = Number(match[3]);
+      if (match[1] === "h") {
+        updateCellMazeWalls(row - 1, column);
+        updateCellMazeWalls(row, column);
+      } else {
+        updateCellMazeWalls(row, column - 1);
+        updateCellMazeWalls(row, column);
+      }
+    }
+    return true;
+  }
+
+  function applyMazeWallToCell(row, column, direction, isWall) {
+    const edges = getMazeEdgesForCell(row, column);
+    const key = edges[direction];
+    return key ? applyMazeEdge(key, isWall) : false;
+  }
+
   function makeCell(row, column) {
     const cell = document.createElement("button");
     const paint = filledCells.get(`${row},${column}`);
@@ -421,6 +500,14 @@
       cell.dataset.texture = paint.texture;
       cell.style.setProperty("--paint-color", paint.color);
     }
+    const edges = getMazeEdgesForCell(row, column);
+    Object.entries(edges).forEach(([direction, key]) => {
+      if (!mazeWalls.has(key)) return;
+      const wall = document.createElement("span");
+      wall.className = `maze-wall maze-wall-${direction}`;
+      wall.setAttribute("aria-hidden", "true");
+      cell.append(wall);
+    });
     return cell;
   }
 
@@ -591,6 +678,13 @@
     filledCells.clear();
     shifted.forEach(([coordinate, paint]) => filledCells.set(coordinate, paint));
     filledBounds = shiftedBounds;
+    const shiftedWalls = Array.from(mazeWalls, (edge) => {
+      const match = /^([hv]):(\d+),(\d+)$/.exec(edge);
+      if (!match) return edge;
+      return `${match[1]}:${Number(match[2]) + rowOffset},${Number(match[3]) + columnOffset}`;
+    });
+    mazeWalls.clear();
+    shiftedWalls.forEach((edge) => mazeWalls.add(edge));
   }
 
   function getGridMetrics() {
@@ -843,6 +937,57 @@
     return paintCell(row, column);
   }
 
+  function applyMazeStep(state, previous, current) {
+    const isWall = state.mazeWallAction === "wall";
+    let edge;
+    if (state.mazeDirection === "auto") {
+      if (previous.row === current.row) {
+        edge = `v:${current.row},${Math.max(previous.column, current.column)}`;
+      } else if (previous.column === current.column) {
+        edge = `h:${Math.max(previous.row, current.row)},${current.column}`;
+      } else {
+        return false;
+      }
+      if (!applyMazeEdge(edge, isWall)) return false;
+    } else if (!applyMazeWallToCell(
+      current.row,
+      current.column,
+      state.mazeDirection,
+      isWall,
+    )) {
+      return false;
+    }
+    state.changed = true;
+    state.mazeCells.add(`${current.row},${current.column}`);
+    return true;
+  }
+
+  function paintMazeStrokeLine(state, start, end) {
+    let x = start.column;
+    let y = start.row;
+    const deltaX = Math.abs(end.column - x);
+    const stepX = x < end.column ? 1 : -1;
+    const deltaY = -Math.abs(end.row - y);
+    const stepY = y < end.row ? 1 : -1;
+    let error = deltaX + deltaY;
+
+    while (x !== end.column || y !== end.row) {
+      const doubledError = 2 * error;
+      if (doubledError >= deltaY && x !== end.column) {
+        error += deltaY;
+        const previous = { row: y, column: x };
+        x += stepX;
+        applyMazeStep(state, previous, { row: y, column: x });
+      }
+      if (doubledError <= deltaX && y !== end.row) {
+        error += deltaX;
+        const previous = { row: y, column: x };
+        y += stepY;
+        applyMazeStep(state, previous, { row: y, column: x });
+      }
+    }
+  }
+
   function paintStrokeCell(state, row, column) {
     if (row < 0 || column < 0) return;
     const changed = state.erase ? eraseCell(row, column) : paintCell(row, column);
@@ -905,6 +1050,14 @@
       state.isStroke = true;
       state.last = ensureRectangleFits(state, current);
       updateRectanglePreview(state, state.last);
+      updateStrokeSummary(state);
+      return;
+    }
+
+    if (state.maze) {
+      state.isStroke = true;
+      paintMazeStrokeLine(state, state.last, current);
+      state.last = current;
       updateStrokeSummary(state);
       return;
     }
@@ -972,6 +1125,16 @@
       if (state.changed) scheduleSave(true);
       return;
     }
+    if (state.maze) {
+      if (!state.isStroke) return;
+      suppressClick = true;
+      window.setTimeout(() => {
+        suppressClick = false;
+      }, 0);
+      showStrokeSummary(state);
+      if (state.changed) scheduleSave(true);
+      return;
+    }
     if (!state.isStroke) return;
 
     suppressClick = true;
@@ -983,6 +1146,12 @@
   }
 
   function getStrokeSummaryText(state, isActive) {
+    if (state.maze) {
+      const count = state.mazeCells.size;
+      return isActive
+        ? `迷路ペン: ${state.mazeWallAction === "wall" ? "壁" : "通路"} ${count}辺`
+        : `${count}辺を${state.mazeWallAction === "wall" ? "壁" : "通路"}にしました`;
+    }
     if (state.rectangle) {
       const width = Math.abs(state.last.column - state.anchor.column) + 1;
       const height = Math.abs(state.last.row - state.anchor.row) + 1;
@@ -1105,7 +1274,7 @@
       ),
     );
 
-    const bounds = getFilledBounds();
+    const bounds = getContentBounds();
     const nextRows = Math.max(
       rowsInView,
       bounds.maxRow + 1 + COLOR_MARGIN,
@@ -1123,7 +1292,7 @@
   }
 
   function trimEmptyGridOutsideViewport(position) {
-    const bounds = getFilledBounds();
+    const bounds = getContentBounds();
     const metrics = getGridMetrics();
     const columnStep = cellSize + metrics.columnGap;
     const rowStep = cellSize + metrics.rowGap;
@@ -1319,7 +1488,7 @@
       saved &&
       Number.isInteger(saved.version) &&
       saved.version >= 2 &&
-      saved.version <= 9 &&
+      saved.version <= 10 &&
       Array.isArray(saved.cells);
     const paletteColors = new Set(PRESET_COLORS.map(({ value }) => value));
     if (saved && Array.isArray(saved.customColors)) {
@@ -1340,6 +1509,23 @@
         new Set(saved.paletteOrder.map((color) => color.toLowerCase())).size ===
           saved.paletteOrder.length
       );
+    const hasValidMazeWalls = !saved ||
+      saved.mazeWalls === undefined ||
+      (
+        Array.isArray(saved.mazeWalls) &&
+        saved.mazeWalls.length <= MAX_IMPORT_CELLS * 2 + MAX_IMPORT_DIMENSION * 2 &&
+        saved.mazeWalls.every((edge) => {
+          if (typeof edge !== "string") return false;
+          const match = /^([hv]):(\d+),(\d+)$/.exec(edge);
+          if (!match) return false;
+          const row = Number(match[2]);
+          const column = Number(match[3]);
+          return match[1] === "h"
+            ? row <= saved.rows && column < saved.columns
+            : row < saved.rows && column <= saved.columns;
+        }) &&
+        new Set(saved.mazeWalls).size === saved.mazeWalls.length
+      );
     return Boolean(
       saved &&
       Number.isSafeInteger(saved.rows) &&
@@ -1354,6 +1540,7 @@
           saved.centerColumn >= 0 &&
           saved.centerColumn < saved.columns)) &&
       hasValidPaletteOrder &&
+      hasValidMazeWalls &&
       (hasLegacyCells || hasColorCells)
     );
   }
@@ -1396,6 +1583,10 @@
       ...restoredOrder,
       ...availableColors.filter((color) => !restoredOrder.includes(color)),
     ];
+    mazeWalls.clear();
+    if (Array.isArray(saved.mazeWalls)) {
+      saved.mazeWalls.forEach((edge) => mazeWalls.add(edge));
+    }
     notesEditor.value = "";
     if (
       Number.isInteger(saved.cellSize) &&
@@ -1625,7 +1816,7 @@
 
   function snapshotCurrentState() {
     return {
-      version: 9,
+      version: 10,
       rows,
       columns,
       centerRow,
@@ -1638,6 +1829,7 @@
       paintedCellMode,
       customColors,
       paletteOrder,
+      mazeWalls: Array.from(mazeWalls),
       cells: Array.from(filledCells.entries()).map(([coordinate, paint]) => [
         coordinate,
         paint.color,
@@ -2285,6 +2477,7 @@
 
   function resetCurrentState() {
     filledCells.clear();
+    mazeWalls.clear();
     filledBounds = {
       minRow: -1,
       minColumn: -1,
@@ -2399,7 +2592,21 @@
 
     const row = Number(cell.dataset.row);
     const column = Number(cell.dataset.column);
-    const coordinate = `${row},${column}`;
+    if (mazeMode) {
+      if (mazeDirection === "auto") {
+        setSaveMessage("ドラッグして隣り合うマスの境界に壁を描きます", "saved");
+        return;
+      }
+      if (applyMazeWallToCell(row, column, mazeDirection, mazeWallAction === "wall")) {
+        showStrokeSummary({
+          maze: true,
+          mazeWallAction,
+          mazeCells: new Set([`${row},${column}`]),
+        });
+        scheduleSave(true);
+      }
+      return;
+    }
     applyPaintToCell(row, column);
 
     growAtBoundary(row, column);
@@ -2444,6 +2651,9 @@
       last: { row, column },
       ruler: rulerMode,
       rectangle: rectangleMode,
+      maze: mazeMode,
+      mazeDirection,
+      mazeWallAction,
       rectangleSizeMode,
       previewCells: [],
       axis: null,
@@ -2451,6 +2661,7 @@
       changed: false,
       paintedCells: new Set(),
       erasedCells: new Set(),
+      mazeCells: new Set(),
       erase: Boolean(existing) && (
         paintedCellMode === "classic" &&
         existing.color === activeColor &&
@@ -2532,7 +2743,10 @@
     gridScroll.classList.toggle("is-ruler-mode", rulerMode);
     if (rulerMode) {
       rectangleMode = false;
+      mazeMode = false;
       rectangleToggle.setAttribute("aria-pressed", "false");
+      mazeToggle.setAttribute("aria-pressed", "false");
+      gridScroll.classList.remove("is-maze-mode");
     }
   });
 
@@ -2541,9 +2755,33 @@
     rectangleToggle.setAttribute("aria-pressed", String(rectangleMode));
     if (rectangleMode) {
       rulerMode = false;
+      mazeMode = false;
       rulerToggle.setAttribute("aria-pressed", "false");
+      mazeToggle.setAttribute("aria-pressed", "false");
+      gridScroll.classList.remove("is-ruler-mode", "is-maze-mode");
+    }
+  });
+
+  mazeToggle.addEventListener("click", () => {
+    mazeMode = !mazeMode;
+    mazeToggle.setAttribute("aria-pressed", String(mazeMode));
+    gridScroll.classList.toggle("is-maze-mode", mazeMode);
+    if (mazeMode) {
+      rulerMode = false;
+      rectangleMode = false;
+      rulerToggle.setAttribute("aria-pressed", "false");
+      rectangleToggle.setAttribute("aria-pressed", "false");
       gridScroll.classList.remove("is-ruler-mode");
     }
+  });
+
+  mazeDirectionSelect.addEventListener("change", () => {
+    if (!MAZE_DIRECTIONS.has(mazeDirectionSelect.value)) return;
+    mazeDirection = mazeDirectionSelect.value;
+  });
+
+  mazeWallActionSelect.addEventListener("change", () => {
+    mazeWallAction = mazeWallActionSelect.value === "passage" ? "passage" : "wall";
   });
 
   rectangleSizeModeSelect.addEventListener("change", () => {
