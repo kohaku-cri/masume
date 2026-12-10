@@ -67,6 +67,9 @@
 
   const gridElement = document.querySelector("#grid");
   const gridScroll = document.querySelector("#grid-scroll");
+  const gridFrame = document.querySelector(".grid-frame");
+  const fullscreenToggle = document.querySelector("#toggle-fullscreen");
+  const exitFullscreenToggle = document.querySelector("#exit-fullscreen");
   const overviewCanvas = document.querySelector("#canvas-preview");
   const overviewContext = overviewCanvas.getContext("2d");
   const strokeSummary = document.querySelector("#stroke-summary");
@@ -1207,6 +1210,30 @@
     const trimmed = trimEmptyGridOutsideViewport(position);
     scheduleOverviewViewportRender();
     if (dimensionsChanged || trimmed) scheduleSave(true);
+  }
+
+  function updateFullscreenButton() {
+    const isFullscreen = document.fullscreenElement === gridFrame;
+    fullscreenToggle.textContent = isFullscreen ? "全画面終了" : "全画面";
+    fullscreenToggle.setAttribute("aria-pressed", String(isFullscreen));
+    fullscreenToggle.setAttribute(
+      "aria-label",
+      isFullscreen ? "グリッドの全画面表示を終了" : "グリッドを全画面表示",
+    );
+    exitFullscreenToggle.hidden = !isFullscreen;
+  }
+
+  async function toggleGridFullscreen() {
+    try {
+      if (document.fullscreenElement === gridFrame) {
+        await document.exitFullscreen();
+      } else {
+        await gridFrame.requestFullscreen();
+      }
+    } catch (error) {
+      console.error("グリッドの全画面表示を切り替えられませんでした。", error);
+      setSaveMessage("全画面表示を切り替えられませんでした", "error");
+    }
   }
 
   function setSaveMessage(message, state) {
@@ -2646,6 +2673,20 @@
 
   document.querySelector("#center-grid").addEventListener("click", () => centerGridInViewport());
   document.querySelector("#optimize-grid").addEventListener("click", optimizeGridToViewport);
+  fullscreenToggle.addEventListener("click", toggleGridFullscreen);
+  exitFullscreenToggle.addEventListener("click", toggleGridFullscreen);
+  document.addEventListener("fullscreenchange", () => {
+    updateFullscreenButton();
+    window.dispatchEvent(new Event("resize"));
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && document.fullscreenElement === gridFrame) {
+      document.exitFullscreen().catch((error) => {
+        console.error("全画面表示を終了できませんでした。", error);
+        setSaveMessage("全画面表示を終了できませんでした", "error");
+      });
+    }
+  });
 
   document.querySelector("#show-help").addEventListener("click", () => {
     openDialog("help", "使い方");
@@ -2708,6 +2749,7 @@
 
   loadSavedGrid();
   renderTextureOptions();
+  updateFullscreenButton();
   const dimensionsChanged = syncCurrentStateView();
   undoSnapshot = serializeCurrentState();
   if (dimensionsChanged) scheduleSave();

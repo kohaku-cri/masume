@@ -59,6 +59,7 @@
             <span class="color-count"><span class="count-swatch" aria-hidden="true"></span><span id="filled-count">0</span> マス</span>
           </div>
           <div class="toolbar-actions">
+            <button class="toolbar-action" id="toggle-fullscreen" type="button" aria-pressed="false">全画面</button>
             <button class="toolbar-action center-button" id="center-grid" type="button" aria-label="グリッドの中心へ戻る">
               <span class="center-icon" aria-hidden="true"></span>中央へ
             </button>
@@ -126,6 +127,7 @@
               <span><kbd>ドラッグ</kbd> 塗る・消す</span>
               <span><kbd>ホイール</kbd> 拡大・縮小</span>
               <span><kbd>ホイール長押し</kbd> 移動・拡張</span>
+              <button class="toolbar-action exit-fullscreen-button" id="exit-fullscreen" type="button" hidden>全画面を終了</button>
             </div>
           </div>
 
@@ -187,6 +189,7 @@
               <li><strong>広げる</strong><span>ホイールボタンを押したまま外周へ移動するとグリッドが自動で広がります。</span></li>
               <li><strong>中心・整理</strong><span>「中央へ」で固定された中心に戻ります。最適化しても色つきマスとその周囲4マスは保持します。</span></li>
               <li><strong>サイズ</strong><span>マスの大きさ（16〜64px）はスライダーまたはマウスホイールで調節でき、自動保存されます。画面サイズ変更時は画面外の空白マスを整理し、色つきのマスは保持します。</span></li>
+              <li><strong>全画面</strong><span>グリッド上部の「全画面」で描画領域を画面いっぱいに表示できます。もう一度押すかEscキーで戻ります。</span></li>
               <li><strong>色と質感</strong><span>代表色10色と任意色、12種類の質感を選べます。左から1〜9、0キーで色を選び、ドラッグで色の順番を変更できます。任意色はパレットから削除できます。</span></li>
               <li><strong>メモ</strong><span>クリックしてMarkdownを入力し、欄からフォーカスを外すと整形表示に切り替わります。</span></li>
               <li><strong>リセット・削除</strong><span>リセットすると現在の内容を初期状態に戻します。残したい内容は事前にセーブしてください。「全データ削除」は自動保存とすべてのセーブを削除します。</span></li>

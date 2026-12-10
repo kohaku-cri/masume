@@ -349,6 +349,24 @@ h1 {
   box-shadow: var(--panel-shadow);
 }
 
+.grid-frame:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface);
+}
+
+.grid-frame:fullscreen::backdrop {
+  background: #f5f6f2;
+}
+
+.grid-frame:fullscreen .grid-scroll {
+  border-radius: 0;
+}
+
 .grid-stage {
   min-width: 0;
   min-height: 0;
@@ -875,6 +893,18 @@ button:focus-visible,
   border-top: 1px solid #f0efeb;
   color: #96968f;
   font-size: 10px;
+}
+
+.exit-fullscreen-button {
+  min-height: 24px;
+  margin-left: auto;
+  padding: 0 8px;
+  flex: 0 0 auto;
+  font-size: 9px;
+}
+
+.exit-fullscreen-button[hidden] {
+  display: none;
 }
 
 kbd {
