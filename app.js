@@ -1,9 +1,11 @@
 (() => {
   const STORAGE_KEY = "masume-grid-v1";
   const HISTORY_KEY = "masume-grid-history-v1";
+  const SAVES_KEY = "masume-grid-saves-v1";
+  const ACTIVE_SAVE_KEY = "masume-grid-active-save-v1";
   const NOTICE_ACK_KEY = "masume-usage-notice-ack-v1";
-  const MAX_HISTORY = 20;
-  const MAX_HISTORY_LABEL_LENGTH = 60;
+  const MAX_SAVES = 100;
+  const MAX_SAVE_LABEL_LENGTH = 60;
   const MAX_UNDO_STEPS = 30;
   const MAX_UNDO_STORAGE_CHARS = 4 * 1024 * 1024;
   const MAX_BACKUP_SIZE = 5 * 1024 * 1024;
@@ -96,6 +98,8 @@
   const importFileName = document.querySelector("#import-file-name");
   const importSummary = document.querySelector("#import-summary");
   const confirmImportButton = document.querySelector("#confirm-import");
+  const activeSaveDisplay = document.querySelector("#active-save");
+  const overwriteSaveButton = document.querySelector("#overwrite-save");
   const filledCells = new Map();
   const paintColors = new Set(PRESET_COLORS.map((color) => color.value));
   let customColors = [];
@@ -107,7 +111,7 @@
   let activeColor = DEFAULT_COLOR;
   let activeTexture = DEFAULT_TEXTURE;
   let paintedCellMode = DEFAULT_PAINTED_CELL_MODE;
-  let pendingNewHistory = false;
+  let activeSaveId = null;
   let rulerMode = false;
   let rectangleMode = false;
   let rectangleSizeMode = "outer";
@@ -1204,17 +1208,6 @@
   }
 
   function scheduleSave(isUserEdit = false) {
-    let historyError = null;
-    if (isUserEdit && pendingNewHistory) {
-      pendingNewHistory = false;
-      try {
-        addHistoryEntry("新規", snapshotCurrentState());
-      } catch (error) {
-        pendingNewHistory = true;
-        historyError = error;
-        console.error("新規の履歴を保存できませんでした。", error);
-      }
-    }
     if (isUserEdit) {
       const currentSnapshot = serializeCurrentState();
       if (currentSnapshot !== undoSnapshot) {
@@ -1223,19 +1216,12 @@
       }
     }
 
-    setSaveMessage(
-      historyError ? "履歴を保存できませんでした" : "保存中…",
-      historyError ? "error" : "saving",
-    );
+    setSaveMessage("保存中…", "saving");
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshotCurrentState()));
-        if (historyError) {
-          setSaveMessage("履歴を保存できませんでした", "error");
-        } else {
-          setSaveMessage("この端末に自動保存", "saved");
-        }
+        setSaveMessage("この端末に自動保存", "saved");
       } catch (error) {
         console.error("グリッドとメモを保存できませんでした。", error);
         setSaveMessage("保存できませんでした", "error");
@@ -1249,7 +1235,7 @@
       saved &&
       Number.isInteger(saved.version) &&
       saved.version >= 2 &&
-      saved.version <= 8 &&
+      saved.version <= 9 &&
       Array.isArray(saved.cells);
     return Boolean(
       saved &&
@@ -1264,7 +1250,6 @@
           saved.centerRow < saved.rows &&
           saved.centerColumn >= 0 &&
           saved.centerColumn < saved.columns)) &&
-      (saved.version < 8 || typeof saved.pendingNewHistory === "boolean") &&
       (hasLegacyCells || hasColorCells)
     );
   }
@@ -1275,7 +1260,7 @@
 
     rows = saved.rows;
     columns = saved.columns;
-    pendingNewHistory = saved.version >= 8 && saved.pendingNewHistory;
+    activeSaveId = null;
     centerRow = saved.version >= 7 ? saved.centerRow : Math.floor(rows / 2);
     centerColumn = saved.version >= 7 ? saved.centerColumn : Math.floor(columns / 2);
     cellSize = DEFAULT_CELL_SIZE;
@@ -1372,11 +1357,19 @@
     let raw;
     try {
       raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw);
-      if (!applySavedState(saved)) {
-        setSaveMessage("保存データが不正です", "error");
+      if (raw) {
+        const saved = JSON.parse(raw);
+        if (!applySavedState(saved)) {
+          setSaveMessage("保存データが不正です", "error");
+        }
       }
+      const saves = readSaves();
+      activeSaveId = localStorage.getItem(ACTIVE_SAVE_KEY);
+      if (!saves.some((entry) => entry.id === activeSaveId)) {
+        activeSaveId = null;
+        localStorage.removeItem(ACTIVE_SAVE_KEY);
+      }
+      updateActiveSaveDisplay(saves);
     } catch (error) {
       console.error("保存データを読み込めませんでした。", error);
       setSaveMessage("保存データを読み込めません", "error");
@@ -1516,12 +1509,11 @@
 
   function snapshotCurrentState() {
     return {
-      version: 8,
+      version: 9,
       rows,
       columns,
       centerRow,
       centerColumn,
-      pendingNewHistory,
       cellSize,
       scrollLeft: gridScroll.scrollLeft,
       scrollTop: gridScroll.scrollTop,
@@ -1538,85 +1530,184 @@
     };
   }
 
-  function readHistory() {
+  function readLegacyHistory() {
     const raw = localStorage.getItem(HISTORY_KEY);
     if (!raw) return [];
     const history = JSON.parse(raw);
-    if (!Array.isArray(history)) throw new Error("履歴データの形式が不正です。");
-    history.forEach((entry, index) => {
+    if (!Array.isArray(history)) throw new Error("旧履歴データの形式が不正です。");
+    return history.map((entry, index) => {
       if (
         !entry ||
         typeof entry.createdAt !== "string" ||
         typeof entry.label !== "string" ||
-        !isValidSavedState(entry.snapshot) ||
-        entry.snapshot.version < 1 ||
-        entry.snapshot.version > 8
+        !isValidSavedState(entry.snapshot)
       ) {
-        throw new Error("履歴データの形式が不正です。");
+        throw new Error("旧履歴データの形式が不正です。");
       }
-      if (typeof entry.id !== "string" || !entry.id) {
-        entry.id = `legacy-${entry.createdAt}-${index}`;
-      }
+      return {
+        id: typeof entry.id === "string" && entry.id
+          ? entry.id
+          : `legacy-${entry.createdAt}-${index}`,
+        createdAt: entry.createdAt,
+        label: entry.label.slice(0, MAX_SAVE_LABEL_LENGTH) || "旧履歴",
+        snapshot: entry.snapshot,
+      };
     });
-    return history;
   }
 
-  function addHistoryEntry(label, snapshot) {
-    const history = readHistory();
-    history.unshift({
-      id: createHistoryId(),
-      createdAt: new Date().toISOString(),
-      label,
-      snapshot,
-    });
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, MAX_HISTORY)));
+  function readSaves() {
+    const raw = localStorage.getItem(SAVES_KEY);
+    if (raw) {
+      const saves = JSON.parse(raw);
+      if (!Array.isArray(saves) || saves.length > MAX_SAVES) {
+        throw new Error("セーブデータの形式が不正です。");
+      }
+      saves.forEach((entry) => {
+        if (
+          !entry ||
+          typeof entry.id !== "string" ||
+          !entry.id ||
+          typeof entry.createdAt !== "string" ||
+          typeof entry.label !== "string" ||
+          !entry.label.trim() ||
+          entry.label.length > MAX_SAVE_LABEL_LENGTH ||
+          !isValidSavedState(entry.snapshot)
+        ) {
+          throw new Error("セーブデータの形式が不正です。");
+        }
+      });
+      return saves;
+    }
+
+    const legacy = readLegacyHistory();
+    if (legacy.length) {
+      localStorage.setItem(SAVES_KEY, JSON.stringify(legacy.slice(0, MAX_SAVES)));
+    }
+    return legacy.slice(0, MAX_SAVES);
   }
 
-  function createHistoryId() {
+  function writeSaves(saves) {
+    if (saves.length > MAX_SAVES) throw new Error("セーブできる件数の上限です。");
+    localStorage.setItem(SAVES_KEY, JSON.stringify(saves));
+  }
+
+  function updateActiveSaveDisplay(saves = null) {
+    const currentSaves = saves || readSaves();
+    const activeSave = currentSaves.find((entry) => entry.id === activeSaveId);
+    activeSaveDisplay.textContent = activeSave
+      ? `セーブ: ${activeSave.label}`
+      : "セーブ未選択";
+    activeSaveDisplay.title = activeSave
+      ? `現在参照中のセーブ: ${activeSave.label}`
+      : "編集中の内容はこの端末に自動保存されています";
+    overwriteSaveButton.disabled = !activeSave;
+  }
+
+  function createSaveId() {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   }
 
-  function renameHistoryEntry(id, label) {
+  function createSave(label, snapshot = snapshotCurrentState()) {
     const normalizedLabel = label.trim();
-    if (!normalizedLabel || normalizedLabel.length > MAX_HISTORY_LABEL_LENGTH) {
+    if (!normalizedLabel || normalizedLabel.length > MAX_SAVE_LABEL_LENGTH) {
+      const message = `名前は1〜${MAX_SAVE_LABEL_LENGTH}文字で入力してください。`;
+      if (appDialog.open) showDialogError("#history-error", message);
+      setSaveMessage(message, "error");
+      return;
+    }
+    try {
+      const saves = readSaves();
+      if (saves.length >= MAX_SAVES) throw new Error("セーブできる件数の上限です。");
+      const entry = {
+        id: createSaveId(),
+        createdAt: new Date().toISOString(),
+        label: normalizedLabel,
+        snapshot,
+      };
+      saves.unshift(entry);
+      writeSaves(saves);
+      activeSaveId = entry.id;
+      localStorage.setItem(ACTIVE_SAVE_KEY, activeSaveId);
+      updateActiveSaveDisplay(saves);
+      renderHistory();
+    } catch (error) {
+      console.error("セーブデータを作成できませんでした。", error);
+      const message = "セーブできませんでした。保存領域を確認してください。";
+      if (appDialog.open) showDialogError("#history-error", message);
+      setSaveMessage(message, "error");
+    }
+  }
+
+  function promptSave() {
+    const label = window.prompt("セーブ名を入力してください。", "セーブデータ");
+    if (label === null) return;
+    createSave(label);
+  }
+
+  function overwriteActiveSave() {
+    try {
+      const saves = readSaves();
+      const entry = saves.find((item) => item.id === activeSaveId);
+      if (!entry) throw new Error("上書きするセーブが見つかりません。");
+      entry.snapshot = snapshotCurrentState();
+      entry.updatedAt = new Date().toISOString();
+      writeSaves(saves);
+      updateActiveSaveDisplay(saves);
+      renderHistory();
+      setSaveMessage("セーブを上書きしました", "saved");
+    } catch (error) {
+      console.error("セーブを上書きできませんでした。", error);
+      showDialogError("#history-error", "上書きできませんでした。保存領域を確認してください。");
+    }
+  }
+
+  function renameSaveEntry(id, label) {
+    const normalizedLabel = label.trim();
+    if (!normalizedLabel || normalizedLabel.length > MAX_SAVE_LABEL_LENGTH) {
       showDialogError(
         "#history-error",
-        `名前は1〜${MAX_HISTORY_LABEL_LENGTH}文字で入力してください。`,
+        `名前は1〜${MAX_SAVE_LABEL_LENGTH}文字で入力してください。`,
       );
       return;
     }
 
     try {
-      const history = readHistory();
-      const entry = history.find((item) => item.id === id);
-      if (!entry) throw new Error("名前を変更する履歴が見つかりません。");
+      const saves = readSaves();
+      const entry = saves.find((item) => item.id === id);
+      if (!entry) throw new Error("名前を変更するセーブが見つかりません。");
       entry.label = normalizedLabel;
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+      writeSaves(saves);
+      updateActiveSaveDisplay(saves);
       document.querySelector("#history-error").hidden = true;
       renderHistory();
     } catch (error) {
-      console.error("履歴の名前を変更できませんでした。", error);
+      console.error("セーブ名を変更できませんでした。", error);
       showDialogError("#history-error", "名前を保存できませんでした。保存領域を確認してください。");
     }
   }
 
-  function deleteHistoryEntry(id) {
-    if (!window.confirm("この履歴データを削除しますか？この操作は取り消せません。")) {
+  function deleteSaveEntry(id) {
+    if (!window.confirm("このセーブデータを削除しますか？この操作は取り消せません。")) {
       return;
     }
 
     try {
-      const history = readHistory();
-      const remainingHistory = history.filter((entry) => entry.id !== id);
-      if (remainingHistory.length === history.length) {
-        throw new Error("削除する履歴が見つかりません。");
+      const saves = readSaves();
+      const remainingSaves = saves.filter((entry) => entry.id !== id);
+      if (remainingSaves.length === saves.length) {
+        throw new Error("削除するセーブが見つかりません。");
       }
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(remainingHistory));
+      writeSaves(remainingSaves);
+      if (activeSaveId === id) {
+        activeSaveId = null;
+        localStorage.removeItem(ACTIVE_SAVE_KEY);
+      }
+      updateActiveSaveDisplay(remainingSaves);
       renderHistory();
-      setSaveMessage("履歴を削除しました", "saved");
+      setSaveMessage("セーブを削除しました", "saved");
     } catch (error) {
-      console.error("履歴を削除できませんでした。", error);
-      showDialogError("#history-error", "履歴を削除できませんでした。保存領域を確認してください。");
+      console.error("セーブを削除できませんでした。", error);
+      showDialogError("#history-error", "セーブを削除できませんでした。保存領域を確認してください。");
     }
   }
 
@@ -1674,18 +1765,19 @@
     historyError.textContent = "";
     historyError.hidden = true;
     try {
-      const history = readHistory();
-      if (history.length === 0) {
+      const saves = readSaves();
+      if (saves.length === 0) {
         const emptyMessage = document.createElement("p");
         emptyMessage.className = "dialog-note";
-        emptyMessage.textContent = "まだ履歴はありません。";
+        emptyMessage.textContent = "セーブデータはありません。";
         historyList.append(emptyMessage);
+        updateActiveSaveDisplay(saves);
         return;
       }
 
-      history.forEach((entry) => {
+      saves.forEach((entry) => {
         const item = document.createElement("article");
-        item.className = "history-item";
+        item.className = `history-item${entry.id === activeSaveId ? " is-active-save" : ""}`;
         const info = document.createElement("div");
         info.className = "history-item-info";
         const title = document.createElement("p");
@@ -1693,12 +1785,12 @@
         title.textContent = entry.label;
         const meta = document.createElement("p");
         meta.className = "history-item-meta";
-        const date = new Date(entry.createdAt);
+        const date = new Date(entry.updatedAt || entry.createdAt);
         const timeText = Number.isNaN(date.getTime())
-          ? entry.createdAt
+          ? entry.updatedAt || entry.createdAt
           : date.toLocaleString("ja-JP");
         meta.textContent =
-          `${timeText} · ${entry.snapshot.rows} × ${entry.snapshot.columns} · ` +
+          `${entry.id === activeSaveId ? "参照中 · " : ""}${timeText} · ${entry.snapshot.rows} × ${entry.snapshot.columns} · ` +
           `${Array.isArray(entry.snapshot.cells)
             ? entry.snapshot.cells.length
             : entry.snapshot.filled.length}マス`;
@@ -1712,22 +1804,23 @@
         const restoreButton = document.createElement("button");
         restoreButton.className = "history-restore";
         restoreButton.type = "button";
-        restoreButton.textContent = "復元";
+        restoreButton.textContent = "ロード";
         restoreButton.addEventListener("click", () => restoreHistoryEntry(entry));
         const deleteButton = document.createElement("button");
         deleteButton.className = "history-delete";
         deleteButton.type = "button";
         deleteButton.textContent = "削除";
-        deleteButton.setAttribute("aria-label", `履歴「${entry.label}」を削除`);
-        deleteButton.addEventListener("click", () => deleteHistoryEntry(entry.id));
+        deleteButton.setAttribute("aria-label", `セーブ「${entry.label}」を削除`);
+        deleteButton.addEventListener("click", () => deleteSaveEntry(entry.id));
         info.append(title, meta);
         actions.append(renameButton, restoreButton, deleteButton);
         item.append(info, actions);
         historyList.append(item);
       });
+      updateActiveSaveDisplay(saves);
     } catch (error) {
-      console.error("履歴を読み込めませんでした。", error);
-      showDialogError("#history-error", "履歴を読み込めませんでした。保存データを確認してください。");
+      console.error("セーブデータを読み込めませんでした。", error);
+      showDialogError("#history-error", "セーブデータを読み込めませんでした。保存データを確認してください。");
     }
   }
 
@@ -1735,9 +1828,9 @@
     const input = document.createElement("input");
     input.className = "history-rename-input";
     input.type = "text";
-    input.maxLength = MAX_HISTORY_LABEL_LENGTH;
+    input.maxLength = MAX_SAVE_LABEL_LENGTH;
     input.value = entry.label;
-    input.setAttribute("aria-label", "履歴の名前");
+    input.setAttribute("aria-label", "セーブ名");
 
     const saveButton = document.createElement("button");
     saveButton.className = "history-restore";
@@ -1748,7 +1841,7 @@
     cancelButton.type = "button";
     cancelButton.textContent = "取消";
 
-    const save = () => renameHistoryEntry(entry.id, input.value);
+    const save = () => renameSaveEntry(entry.id, input.value);
     saveButton.addEventListener("click", save);
     cancelButton.addEventListener("click", renderHistory);
     input.addEventListener("keydown", (event) => {
@@ -1859,37 +1952,48 @@
   }
 
   function validateBackup(backup) {
-    if (!backup || backup.format !== "masume-grid-backup" || backup.version !== 1) {
+    if (
+      !backup ||
+      backup.format !== "masume-grid-backup" ||
+      ![1, 2].includes(backup.version)
+    ) {
       throw new Error("このアプリのバックアップJSONではありません。");
     }
     const current = validateImportState(backup.current);
-    if (!Array.isArray(backup.history) || backup.history.length > MAX_HISTORY) {
-      throw new Error("履歴の件数または形式が不正です。");
+    const rawSaves = backup.version === 1 ? backup.history : backup.saves;
+    if (!Array.isArray(rawSaves) || rawSaves.length > MAX_SAVES) {
+      throw new Error("セーブデータの件数または形式が不正です。");
     }
     const ids = new Set();
-    const history = backup.history.map((entry) => {
+    const saves = rawSaves.map((entry) => {
       if (
         !entry ||
         typeof entry.createdAt !== "string" ||
         typeof entry.label !== "string" ||
         !entry.label.trim() ||
-        entry.label.length > MAX_HISTORY_LABEL_LENGTH
+        entry.label.length > MAX_SAVE_LABEL_LENGTH
       ) {
-        throw new Error("履歴の名前または日時が不正です。");
+        throw new Error("セーブ名または日時が不正です。");
       }
       const id = typeof entry.id === "string" && entry.id
         ? entry.id
-        : createHistoryId();
-      if (ids.has(id)) throw new Error("履歴IDが重複しています。");
+        : createSaveId();
+      if (ids.has(id)) throw new Error("セーブIDが重複しています。");
       ids.add(id);
       return {
         id,
         createdAt: entry.createdAt,
         label: entry.label,
         snapshot: validateImportState(entry.snapshot),
+        ...(typeof entry.updatedAt === "string" ? { updatedAt: entry.updatedAt } : {}),
       };
     });
-    return { current, history };
+    const activeId = backup.version === 2 ? backup.activeSaveId : null;
+    if (activeId !== null && activeId !== undefined &&
+      (typeof activeId !== "string" || !ids.has(activeId))) {
+      throw new Error("現在参照中のセーブIDが不正です。");
+    }
+    return { current, saves, activeSaveId: activeId || null };
   }
 
   function resetImportSelection() {
@@ -1921,7 +2025,7 @@
         : backup.current.cells.length;
       importSummary.textContent =
         `現在のデータ: ${backup.current.rows} × ${backup.current.columns}、` +
-        `${filledCount}マス、履歴 ${backup.history.length}件。`;
+        `${filledCount}マス、セーブ ${backup.saves.length}件。`;
       importSummary.hidden = false;
       confirmImportButton.disabled = false;
     } catch (error) {
@@ -1939,10 +2043,11 @@
     try {
       const backup = {
         format: "masume-grid-backup",
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         current: snapshotCurrentState(),
-        history: readHistory().slice(0, MAX_HISTORY),
+        saves: readSaves().slice(0, MAX_SAVES),
+        activeSaveId,
       };
       const blob = new Blob([JSON.stringify(backup, null, 2)], {
         type: "application/json",
@@ -1989,11 +2094,10 @@
 
   function importBackup() {
     if (!pendingBackup) return;
-    let previousCurrentData;
-    let previousHistoryData;
+    const storageKeys = [STORAGE_KEY, HISTORY_KEY, SAVES_KEY, ACTIVE_SAVE_KEY];
+    const previousStorage = new Map();
     try {
-      previousCurrentData = localStorage.getItem(STORAGE_KEY);
-      previousHistoryData = localStorage.getItem(HISTORY_KEY);
+      storageKeys.forEach((key) => previousStorage.set(key, localStorage.getItem(key)));
     } catch (error) {
       console.error("インポート前の保存データを確認できませんでした。", error);
       showDialogError("#data-error", "保存領域にアクセスできないため、インポートしていません。");
@@ -2005,24 +2109,32 @@
     const previousUndoSnapshot = JSON.stringify(previousState);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(pendingBackup.current));
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(pendingBackup.history));
+      localStorage.setItem(SAVES_KEY, JSON.stringify(pendingBackup.saves));
+      if (pendingBackup.activeSaveId) {
+        localStorage.setItem(ACTIVE_SAVE_KEY, pendingBackup.activeSaveId);
+      } else {
+        localStorage.removeItem(ACTIVE_SAVE_KEY);
+      }
+      localStorage.removeItem(HISTORY_KEY);
       if (!applySavedState(pendingBackup.current)) {
         throw new Error("現在のデータを適用できませんでした。");
       }
+      activeSaveId = pendingBackup.activeSaveId;
       syncCurrentStateView();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshotCurrentState()));
     } catch (error) {
       console.error("バックアップをインポートできませんでした。", error);
       let restoreFailed = false;
       try {
-        restoreStorageValue(STORAGE_KEY, previousCurrentData);
-        restoreStorageValue(HISTORY_KEY, previousHistoryData);
+        storageKeys.forEach((key) => restoreStorageValue(key, previousStorage.get(key)));
       } catch (restoreError) {
         console.error("インポート失敗後の保存データ復旧にも失敗しました。", restoreError);
         restoreFailed = true;
       }
       applySavedState(previousState);
+      activeSaveId = previousStorage.get(ACTIVE_SAVE_KEY);
       syncCurrentStateView();
+      updateActiveSaveDisplay();
       showDialogError(
         "#data-error",
         restoreFailed
@@ -2035,6 +2147,7 @@
     pendingBackup = null;
     recordUndoTransition(previousUndoSnapshot);
     undoSnapshot = serializeCurrentState();
+    updateActiveSaveDisplay();
     appDialog.close();
     setSaveMessage("データをインポートしました", "saved");
   }
@@ -2055,7 +2168,8 @@
     pendingViewportPosition = { scrollLeft: 0, scrollTop: 0 };
     activeColor = DEFAULT_COLOR;
     activeTexture = DEFAULT_TEXTURE;
-    pendingNewHistory = true;
+    activeSaveId = null;
+    localStorage.removeItem(ACTIVE_SAVE_KEY);
     customColors = [];
     paintColors.clear();
     PRESET_COLORS.forEach(({ value }) => paintColors.add(value));
@@ -2066,19 +2180,26 @@
 
   function restoreHistoryEntry(entry) {
     const previousUndoSnapshot = serializeCurrentState();
+    const previousState = snapshotCurrentState();
+    const previousSaveId = activeSaveId;
     try {
-      addHistoryEntry("復元前", snapshotCurrentState());
       if (!applySavedState(entry.snapshot)) {
-        throw new Error("復元する履歴の形式が不正です。");
+        throw new Error("ロードするセーブの形式が不正です。");
       }
+      activeSaveId = entry.id;
+      localStorage.setItem(ACTIVE_SAVE_KEY, activeSaveId);
     } catch (error) {
-      console.error("履歴を復元できませんでした。", error);
-      showDialogError("#history-error", "復元できませんでした。保存領域や履歴データを確認してください。");
+      applySavedState(previousState);
+      activeSaveId = previousSaveId;
+      syncCurrentStateView();
+      console.error("セーブデータをロードできませんでした。", error);
+      showDialogError("#history-error", "ロードできませんでした。保存領域やセーブデータを確認してください。");
       return;
     }
 
     window.clearTimeout(saveTimer);
     syncCurrentStateView();
+    updateActiveSaveDisplay();
     recordUndoTransition(previousUndoSnapshot);
     undoSnapshot = serializeCurrentState();
     appDialog.close();
@@ -2087,31 +2208,14 @@
 
   function resetWithHistory() {
     const previousUndoSnapshot = serializeCurrentState();
+    window.clearTimeout(saveTimer);
     try {
-      addHistoryEntry("リセット前", snapshotCurrentState());
+      resetCurrentState();
     } catch (error) {
-      console.error("履歴を保存できませんでした。", error);
-      showDialogError("#reset-error", "履歴を保存できなかったため、リセットしていません。保存領域を確認してください。");
+      console.error("状態をリセットできませんでした。", error);
+      showDialogError("#reset-error", "リセットできませんでした。保存領域を確認してください。");
       return;
     }
-
-    window.clearTimeout(saveTimer);
-    resetCurrentState();
-    recordUndoTransition(previousUndoSnapshot);
-    undoSnapshot = serializeCurrentState();
-    appDialog.close();
-    scheduleSave();
-  }
-
-  function resetWithoutHistory() {
-    const confirmed = window.confirm(
-      "現在の状態は履歴に追加されず、あとから復元できません。このままリセットしますか？",
-    );
-    if (!confirmed) return;
-
-    const previousUndoSnapshot = serializeCurrentState();
-    window.clearTimeout(saveTimer);
-    resetCurrentState();
     recordUndoTransition(previousUndoSnapshot);
     undoSnapshot = serializeCurrentState();
     appDialog.close();
@@ -2122,22 +2226,15 @@
     if (deleteConfirmInput.value !== DELETE_CONFIRMATION_TEXT) return;
     window.clearTimeout(saveTimer);
 
-    let currentData;
-    let historyData;
+    const keys = [STORAGE_KEY, HISTORY_KEY, SAVES_KEY, ACTIVE_SAVE_KEY];
+    const previousData = new Map();
     try {
-      currentData = localStorage.getItem(STORAGE_KEY);
-      historyData = localStorage.getItem(HISTORY_KEY);
-      localStorage.removeItem(STORAGE_KEY);
-      localStorage.removeItem(HISTORY_KEY);
+      keys.forEach((key) => previousData.set(key, localStorage.getItem(key)));
+      keys.forEach((key) => localStorage.removeItem(key));
     } catch (error) {
       console.error("保存データを削除できませんでした。", error);
       try {
-        if (currentData !== null && currentData !== undefined) {
-          localStorage.setItem(STORAGE_KEY, currentData);
-        }
-        if (historyData !== null && historyData !== undefined) {
-          localStorage.setItem(HISTORY_KEY, historyData);
-        }
+        keys.forEach((key) => restoreStorageValue(key, previousData.get(key)));
       } catch (restoreError) {
         console.error("削除失敗後のデータ復旧にも失敗しました。", restoreError);
       }
@@ -2147,7 +2244,6 @@
 
     suppressScrollSave = true;
     resetCurrentState();
-    pendingNewHistory = false;
     undoStack.length = 0;
     redoStack.length = 0;
     undoSnapshot = serializeCurrentState();
@@ -2377,8 +2473,11 @@
   document.querySelector("#acknowledge-notice").addEventListener("click", acknowledgeUsageNotice);
 
   document.querySelector("#show-history").addEventListener("click", () => {
-    openDialog("history", "履歴");
+    openDialog("history", "セーブ＆ロード");
   });
+  document.querySelector("#save-current").addEventListener("click", promptSave);
+  document.querySelector("#save-new").addEventListener("click", promptSave);
+  overwriteSaveButton.addEventListener("click", overwriteActiveSave);
 
   document.querySelector("#show-data").addEventListener("click", () => {
     openDialog("data", "データの入出力");
@@ -2401,7 +2500,6 @@
   });
 
   document.querySelector("#confirm-reset").addEventListener("click", resetWithHistory);
-  document.querySelector("#confirm-reset-without-history").addEventListener("click", resetWithoutHistory);
   confirmDeleteButton.addEventListener("click", deleteAllData);
   document.querySelector("#export-data").addEventListener("click", exportBackup);
   document.querySelector("#choose-import").addEventListener("click", () => {

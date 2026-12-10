@@ -100,6 +100,32 @@ button {
   white-space: nowrap;
 }
 
+.active-save {
+  max-width: 180px;
+  overflow: hidden;
+  color: #777870;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.save-dialog-actions {
+  margin-bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.save-dialog-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.history-item.is-active-save {
+  background: #f8faF3;
+}
+
 .save-state #save-status {
   min-width: 0;
   overflow: hidden;
@@ -1379,6 +1405,10 @@ kbd {
 
   .topbar-tools {
     gap: 8px;
+  }
+
+  .active-save {
+    display: none;
   }
 
   .topbar-button {
