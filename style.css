@@ -606,17 +606,6 @@ h1 {
   background: #f8f9f5;
 }
 
-.maze-tool-group {
-  min-width: 0;
-  padding: 2px 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid #e8e9e3;
-  border-radius: 8px;
-  background: #f8f9f5;
-}
-
 .layer-mark-group {
   min-width: 0;
   padding: 2px 4px;
@@ -629,24 +618,6 @@ h1 {
 }
 
 .layer-mark-group select {
-  min-height: 28px;
-  max-width: 120px;
-  padding: 4px 18px 4px 6px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: #fff;
-  color: #575850;
-  font: inherit;
-  font-size: 10px;
-}
-
-.maze-setting-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.maze-setting-control select {
   min-height: 28px;
   max-width: 120px;
   padding: 4px 18px 4px 6px;
@@ -815,15 +786,6 @@ h1 {
   transition: background-color 100ms ease, border-color 100ms ease, transform 100ms ease;
 }
 
-.maze-wall {
-  position: absolute;
-  z-index: 2;
-  border-radius: 1px;
-  background: #242522;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
-  pointer-events: none;
-}
-
 .cell-mark {
   width: 68%;
   height: 68%;
@@ -852,41 +814,7 @@ h1 {
   color: #fff;
 }
 
-.maze-wall-north,
-.maze-wall-south {
-  right: -2px;
-  left: -2px;
-  height: 3px;
-}
-
-.maze-wall-north {
-  top: -2px;
-}
-
-.maze-wall-south {
-  bottom: -2px;
-}
-
-.maze-wall-east,
-.maze-wall-west {
-  top: -2px;
-  bottom: -2px;
-  width: 3px;
-}
-
-.maze-wall-east {
-  right: -2px;
-}
-
-.maze-wall-west {
-  left: -2px;
-}
-
 .grid-scroll.is-ruler-mode .cell {
-  cursor: crosshair;
-}
-
-.grid-scroll.is-maze-mode .cell {
   cursor: crosshair;
 }
 
@@ -1682,23 +1610,12 @@ kbd {
     gap: 4px;
   }
 
-  .maze-tool-group {
-    gap: 3px;
-    padding: 2px;
-  }
-
   .layer-mark-group {
     gap: 3px;
     padding: 2px;
   }
 
   .layer-mark-group select {
-    max-width: 88px;
-    padding: 4px 14px 4px 5px;
-    font-size: 9px;
-  }
-
-  .maze-setting-control select {
     max-width: 88px;
     padding: 4px 14px 4px 5px;
     font-size: 9px;
