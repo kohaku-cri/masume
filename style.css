@@ -419,6 +419,7 @@ h1 {
 .color-option {
   width: 38px;
   height: 38px;
+  position: relative;
   flex: 0 0 38px;
   padding: 0;
   display: grid;
@@ -428,6 +429,26 @@ h1 {
   background: transparent;
   cursor: pointer;
   transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.color-option.is-dragging {
+  opacity: 0.4;
+}
+
+.color-key-label {
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  border-radius: 4px;
+  background: rgba(36, 37, 34, 0.72);
+  color: #fff;
+  font-size: 8px;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
 }
 
 .custom-color-option {

@@ -103,6 +103,7 @@
   const filledCells = new Map();
   const paintColors = new Set(PRESET_COLORS.map((color) => color.value));
   let customColors = [];
+  let paletteOrder = PRESET_COLORS.map(({ value }) => value);
   let rows = INITIAL_ROWS;
   let columns = INITIAL_COLUMNS;
   let centerRow = Math.floor(INITIAL_ROWS / 2);
@@ -338,16 +339,19 @@
 
   function renderColorOptions() {
     const fragment = document.createDocumentFragment();
-    const colors = [
-      ...PRESET_COLORS,
-      ...customColors.map((value) => ({ name: `任意色 ${value}`, value })),
-    ];
+    const colorNames = new Map([
+      ...PRESET_COLORS.map(({ name, value }) => [value, name]),
+      ...customColors.map((value) => [value, `任意色 ${value}`]),
+    ]);
 
-    colors.forEach(({ name, value }) => {
+    paletteOrder.forEach((value, index) => {
+      const name = colorNames.get(value);
+      if (!name) return;
       const isCustomColor = customColors.includes(value);
       const wrapper = isCustomColor ? document.createElement("div") : null;
       const option = document.createElement("button");
       const swatch = document.createElement("span");
+      const shortcut = index < 9 ? String(index + 1) : index === 9 ? "0" : "";
       if (wrapper) {
         wrapper.className = "custom-color-option";
         const removeButton = document.createElement("button");
@@ -362,12 +366,20 @@
       option.className = "color-option";
       option.type = "button";
       option.dataset.color = value;
-      option.setAttribute("aria-label", name);
-      option.setAttribute("title", name);
+      option.draggable = true;
+      option.setAttribute("aria-label", shortcut ? `${name} (数字キー ${shortcut})` : name);
+      option.setAttribute("title", shortcut ? `${name} · ${shortcut}` : name);
       option.setAttribute("aria-pressed", "false");
       swatch.className = "color-swatch";
       swatch.style.setProperty("--paint-color", value);
       option.append(swatch);
+      if (shortcut) {
+        const keyLabel = document.createElement("span");
+        keyLabel.className = "color-key-label";
+        keyLabel.textContent = shortcut;
+        keyLabel.setAttribute("aria-hidden", "true");
+        option.append(keyLabel);
+      }
       if (wrapper) {
         wrapper.append(option);
         fragment.append(wrapper);
@@ -1282,6 +1294,25 @@
       saved.version >= 2 &&
       saved.version <= 9 &&
       Array.isArray(saved.cells);
+    const paletteColors = new Set(PRESET_COLORS.map(({ value }) => value));
+    if (saved && Array.isArray(saved.customColors)) {
+      saved.customColors.forEach((color) => {
+        if (typeof color === "string" && COLOR_HEX_PATTERN.test(color)) {
+          paletteColors.add(color.toLowerCase());
+        }
+      });
+    }
+    const hasValidPaletteOrder = !saved ||
+      saved.paletteOrder === undefined ||
+      (
+        Array.isArray(saved.paletteOrder) &&
+        saved.paletteOrder.length <= 40 &&
+        saved.paletteOrder.every((color) =>
+          typeof color === "string" && paletteColors.has(color.toLowerCase()),
+        ) &&
+        new Set(saved.paletteOrder.map((color) => color.toLowerCase())).size ===
+          saved.paletteOrder.length
+      );
     return Boolean(
       saved &&
       Number.isSafeInteger(saved.rows) &&
@@ -1295,6 +1326,7 @@
           saved.centerRow < saved.rows &&
           saved.centerColumn >= 0 &&
           saved.centerColumn < saved.columns)) &&
+      hasValidPaletteOrder &&
       (hasLegacyCells || hasColorCells)
     );
   }
@@ -1325,6 +1357,18 @@
     paintColors.clear();
     PRESET_COLORS.forEach(({ value }) => paintColors.add(value));
     customColors.forEach((color) => paintColors.add(color));
+    const availableColors = [...paintColors];
+    const restoredOrder = Array.isArray(saved.paletteOrder)
+      ? [...new Set(
+          saved.paletteOrder
+            .filter((color) => typeof color === "string" && paintColors.has(color.toLowerCase()))
+            .map((color) => color.toLowerCase()),
+        )]
+      : [];
+    paletteOrder = [
+      ...restoredOrder,
+      ...availableColors.filter((color) => !restoredOrder.includes(color)),
+    ];
     notesEditor.value = "";
     if (
       Number.isInteger(saved.cellSize) &&
@@ -1566,6 +1610,7 @@
       texture: activeTexture,
       paintedCellMode,
       customColors,
+      paletteOrder,
       cells: Array.from(filledCells.entries()).map(([coordinate, paint]) => [
         coordinate,
         paint.color,
@@ -1929,6 +1974,20 @@
       importedColors.forEach((color) => allowedColors.add(color.toLowerCase()));
     }
     if (
+      saved.paletteOrder !== undefined &&
+      (
+        !Array.isArray(saved.paletteOrder) ||
+        saved.paletteOrder.length > 40 ||
+        saved.paletteOrder.some((color) =>
+          typeof color !== "string" || !allowedColors.has(color.toLowerCase()),
+        ) ||
+        new Set(saved.paletteOrder.map((color) => color.toLowerCase())).size !==
+          saved.paletteOrder.length
+      )
+    ) {
+      throw new Error("色の並び順データが不正です。");
+    }
+    if (
       saved.color !== undefined &&
       (typeof saved.color !== "string" || !allowedColors.has(saved.color.toLowerCase()))
     ) {
@@ -2218,6 +2277,7 @@
     customColors = [];
     paintColors.clear();
     PRESET_COLORS.forEach(({ value }) => paintColors.add(value));
+    paletteOrder = PRESET_COLORS.map(({ value }) => value);
     notesEditor.value = "";
     syncCurrentStateView();
     centerGridInViewport(false);
@@ -2320,6 +2380,27 @@
     scheduleSave(true);
   });
 
+  gridElement.addEventListener("contextmenu", (event) => {
+    const cell = event.target.closest(".cell");
+    if (!cell) return;
+    event.preventDefault();
+    const paint = filledCells.get(`${cell.dataset.row},${cell.dataset.column}`);
+    if (!paint || !COLOR_HEX_PATTERN.test(paint.color)) return;
+    if (!paintColors.has(paint.color)) {
+      if (customColors.length >= 30) {
+        setSaveMessage("任意色が上限のため選択できません", "error");
+        return;
+      }
+      customColors.push(paint.color);
+      paintColors.add(paint.color);
+      paletteOrder.push(paint.color);
+      renderColorOptions();
+    }
+    activeColor = paint.color;
+    updateColorSelection();
+    scheduleSave(true);
+  });
+
   gridElement.addEventListener("pointerdown", (event) => {
     const cell = event.target.closest(".cell");
     if (!cell || event.button !== 0) return;
@@ -2376,6 +2457,26 @@
   document.addEventListener("pointerup", finishPointerStroke);
   document.addEventListener("pointercancel", finishPointerStroke);
   document.addEventListener("keydown", (event) => {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey ||
+      appDialog.open ||
+      (event.target instanceof Element &&
+        event.target.closest("input, textarea, select, [contenteditable='true']"))
+    ) {
+      return;
+    }
+    const index = event.key === "0" ? 9 : Number(event.key) - 1;
+    const color = paletteOrder[index];
+    if (!Number.isInteger(index) || index < 0 || !color) return;
+    event.preventDefault();
+    activeColor = color;
+    updateColorSelection();
+    scheduleSave(true);
+  });
+  document.addEventListener("keydown", (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey || appDialog.open) return;
     if (
       event.target instanceof Element &&
@@ -2431,6 +2532,7 @@
       if (customColorIndex < 0) return;
       customColors.splice(customColorIndex, 1);
       paintColors.delete(color);
+      paletteOrder = paletteOrder.filter((item) => item !== color);
       if (activeColor === color) activeColor = DEFAULT_COLOR;
       renderColorOptions();
       scheduleSave(true);
@@ -2443,6 +2545,37 @@
     scheduleSave(true);
   });
 
+  colorOptions.addEventListener("dragstart", (event) => {
+    const option = event.target.closest(".color-option");
+    if (!option) return;
+    event.dataTransfer.setData("text/plain", option.dataset.color);
+    event.dataTransfer.effectAllowed = "move";
+    option.classList.add("is-dragging");
+  });
+
+  colorOptions.addEventListener("dragend", (event) => {
+    const option = event.target.closest(".color-option");
+    if (option) option.classList.remove("is-dragging");
+  });
+
+  colorOptions.addEventListener("dragover", (event) => {
+    if (event.target.closest(".color-option")) event.preventDefault();
+  });
+
+  colorOptions.addEventListener("drop", (event) => {
+    const target = event.target.closest(".color-option");
+    const sourceColor = event.dataTransfer.getData("text/plain");
+    if (!target || !sourceColor || sourceColor === target.dataset.color) return;
+    event.preventDefault();
+    const sourceIndex = paletteOrder.indexOf(sourceColor);
+    const targetIndex = paletteOrder.indexOf(target.dataset.color);
+    if (sourceIndex < 0 || targetIndex < 0) return;
+    paletteOrder.splice(sourceIndex, 1);
+    paletteOrder.splice(targetIndex, 0, sourceColor);
+    renderColorOptions();
+    scheduleSave(true);
+  });
+
   addCustomColorButton.addEventListener("click", () => {
     const color = customColorPicker.value.toLowerCase();
     if (!paintColors.has(color)) {
@@ -2452,6 +2585,7 @@
       }
       customColors.push(color);
       paintColors.add(color);
+      paletteOrder.push(color);
     }
     activeColor = color;
     renderColorOptions();
