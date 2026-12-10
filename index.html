@@ -79,6 +79,17 @@
                 </div>
               </div>
               <div class="paint-settings">
+                <div class="layer-mark-group" role="group" aria-label="階層マーク">
+                  <button class="ruler-toggle" id="layer-mark-toggle" type="button" aria-pressed="false">階層マーク</button>
+                  <select id="layer-mark-value" aria-label="配置する階層マーク">
+                    <option value="floor-1">階層 1</option>
+                    <option value="floor-2">階層 2</option>
+                    <option value="floor-3">階層 3</option>
+                    <option value="stairs-up">上り階段 ↑</option>
+                    <option value="stairs-down">下り階段 ↓</option>
+                    <option value="erase">マーク消去</option>
+                  </select>
+                </div>
                 <div class="maze-tool-group" role="group" aria-label="迷路ペン">
                   <button class="ruler-toggle" id="maze-toggle" type="button" aria-pressed="false">迷路ペン</button>
                   <label class="maze-setting-control" for="maze-direction">
@@ -206,6 +217,7 @@
               <li><strong>ズーム・移動</strong><span>マウスホイールで拡大縮小し、カーソル位置を中心に表示します。ホイールボタンを押したままドラッグすると移動でき、外周まで動かすとマスが自動追加されます。</span></li>
               <li><strong>十字定規</strong><span>モードをオンにしてドラッグすると、最初の動きに合わせて縦または横の直線を引けます。</span></li>
               <li><strong>迷路ペン</strong><span>オンにして隣り合うマスへドラッグすると、その境界に連続して壁を描けます。「辺」で固定方向を選ぶと、クリックやドラッグで壁を個別に調整できます。「壁を消す」で通路に戻せます。</span></li>
+              <li><strong>階層マーク</strong><span>「階層マーク」を選び、階層番号や上り/下り階段を選んでマスをクリックまたはドラッグします。「マーク消去」で個別に消せます。</span></li>
               <li><strong>広げる</strong><span>ホイールボタンを押したまま外周へ移動するとグリッドが自動で広がります。</span></li>
               <li><strong>中心・整理</strong><span>「中央へ」で固定された中心に戻ります。最適化しても色つきマスとその周囲4マスは保持します。</span></li>
               <li><strong>サイズ</strong><span>マスの大きさ（16〜64px）はスライダーまたはマウスホイールで調節でき、自動保存されます。画面サイズ変更時は画面外の空白マスを整理し、色つきのマスは保持します。</span></li>

@@ -56,6 +56,15 @@
   const DEFAULT_PAINTED_CELL_MODE = "classic";
   const PAINTED_CELL_MODES = new Set(["classic", "overwrite"]);
   const MAZE_DIRECTIONS = new Set(["auto", "north", "east", "south", "west"]);
+  const CELL_MARK_OPTIONS = [
+    { value: "floor-1", label: "階層 1", text: "1" },
+    { value: "floor-2", label: "階層 2", text: "2" },
+    { value: "floor-3", label: "階層 3", text: "3" },
+    { value: "stairs-up", label: "上り階段", text: "↑" },
+    { value: "stairs-down", label: "下り階段", text: "↓" },
+  ];
+  const CELL_MARKS = new Map(CELL_MARK_OPTIONS.map((mark) => [mark.value, mark]));
+  const CELL_MARK_VALUES = new Set([...CELL_MARKS.keys(), "erase"]);
   const TEXTURES = new Set(TEXTURE_OPTIONS.map(({ value }) => value));
   const COLOR_HEX_PATTERN = /^#[0-9a-f]{6}$/i;
   const HTML_ESCAPES = {
@@ -78,6 +87,8 @@
   const mazeToggle = document.querySelector("#maze-toggle");
   const mazeDirectionSelect = document.querySelector("#maze-direction");
   const mazeWallActionSelect = document.querySelector("#maze-wall-action");
+  const layerMarkToggle = document.querySelector("#layer-mark-toggle");
+  const layerMarkValueSelect = document.querySelector("#layer-mark-value");
   const rectangleSizeModeSelect = document.querySelector("#rectangle-size-mode");
   const saveState = document.querySelector(".save-state");
   const saveStatus = document.querySelector("#save-status");
@@ -109,6 +120,7 @@
   const overwriteSaveButton = document.querySelector("#overwrite-save");
   const filledCells = new Map();
   const mazeWalls = new Set();
+  const cellMarks = new Map();
   const paintColors = new Set(PRESET_COLORS.map((color) => color.value));
   let customColors = [];
   let paletteOrder = PRESET_COLORS.map(({ value }) => value);
@@ -124,8 +136,10 @@
   let rulerMode = false;
   let rectangleMode = false;
   let mazeMode = false;
+  let layerMarkMode = false;
   let mazeDirection = "auto";
   let mazeWallAction = "wall";
+  let selectedCellMark = "floor-1";
   let rectangleSizeMode = "outer";
   let pointerStroke = null;
   let undoSnapshot = null;
@@ -173,6 +187,15 @@
 
   function getContentBounds() {
     const bounds = { ...getFilledBounds() };
+    for (const coordinate of cellMarks.keys()) {
+      const [row, column] = coordinate.split(",").map(Number);
+      bounds.minRow = bounds.minRow < 0 ? row : Math.min(bounds.minRow, row);
+      bounds.minColumn = bounds.minColumn < 0
+        ? column
+        : Math.min(bounds.minColumn, column);
+      bounds.maxRow = Math.max(bounds.maxRow, row);
+      bounds.maxColumn = Math.max(bounds.maxColumn, column);
+    }
     for (const edge of mazeWalls) {
       const match = /^([hv]):(\d+),(\d+)$/.exec(edge);
       if (!match) continue;
@@ -486,6 +509,25 @@
     return key ? applyMazeEdge(key, isWall) : false;
   }
 
+  function updateCellMark(row, column) {
+    if (row < 0 || row >= rows || column < 0 || column >= columns) return;
+    const cell = gridElement.children[row * columns + column];
+    if (!cell) return;
+    cell.querySelectorAll(".cell-mark").forEach((mark) => mark.remove());
+    const markValue = cellMarks.get(`${row},${column}`);
+    const mark = CELL_MARKS.get(markValue);
+    cell.setAttribute(
+      "aria-label",
+      `${row + 1}行 ${column + 1}列${mark ? `、${mark.label}` : ""}`,
+    );
+    if (!mark) return;
+    const label = document.createElement("span");
+    label.className = "cell-mark";
+    label.textContent = mark.text;
+    label.setAttribute("aria-hidden", "true");
+    cell.append(label);
+  }
+
   function makeCell(row, column) {
     const cell = document.createElement("button");
     const paint = filledCells.get(`${row},${column}`);
@@ -508,6 +550,15 @@
       wall.setAttribute("aria-hidden", "true");
       cell.append(wall);
     });
+    const mark = CELL_MARKS.get(cellMarks.get(`${row},${column}`));
+    if (mark) {
+      const label = document.createElement("span");
+      label.className = "cell-mark";
+      label.textContent = mark.text;
+      label.setAttribute("aria-hidden", "true");
+      cell.append(label);
+      cell.setAttribute("aria-label", `${row + 1}行 ${column + 1}列、${mark.label}`);
+    }
     return cell;
   }
 
@@ -596,7 +647,11 @@
       const nextColumn = column + columnOffset;
       cell.dataset.row = String(nextRow);
       cell.dataset.column = String(nextColumn);
-      cell.setAttribute("aria-label", `${nextRow + 1}行 ${nextColumn + 1}列`);
+      const mark = CELL_MARKS.get(cellMarks.get(`${nextRow},${nextColumn}`));
+      cell.setAttribute(
+        "aria-label",
+        `${nextRow + 1}行 ${nextColumn + 1}列${mark ? `、${mark.label}` : ""}`,
+      );
     }
   }
 
@@ -685,6 +740,12 @@
     });
     mazeWalls.clear();
     shiftedWalls.forEach((edge) => mazeWalls.add(edge));
+    const shiftedMarks = Array.from(cellMarks, ([coordinate, mark]) => {
+      const [row, column] = coordinate.split(",").map(Number);
+      return [`${row + rowOffset},${column + columnOffset}`, mark];
+    });
+    cellMarks.clear();
+    shiftedMarks.forEach(([coordinate, mark]) => cellMarks.set(coordinate, mark));
   }
 
   function getGridMetrics() {
@@ -988,6 +1049,46 @@
     }
   }
 
+  function applyCellMark(state, row, column) {
+    const coordinate = `${row},${column}`;
+    if (state.cellMark === "erase") {
+      if (!cellMarks.has(coordinate)) return false;
+      cellMarks.delete(coordinate);
+    } else {
+      if (cellMarks.get(coordinate) === state.cellMark) return false;
+      cellMarks.set(coordinate, state.cellMark);
+    }
+    updateCellMark(row, column);
+    state.changed = true;
+    state.markCells.add(coordinate);
+    return true;
+  }
+
+  function paintMarkStrokeLine(state, start, end) {
+    let x = start.column;
+    let y = start.row;
+    const deltaX = Math.abs(end.column - x);
+    const stepX = x < end.column ? 1 : -1;
+    const deltaY = -Math.abs(end.row - y);
+    const stepY = y < end.row ? 1 : -1;
+    let error = deltaX + deltaY;
+    applyCellMark(state, y, x);
+
+    while (x !== end.column || y !== end.row) {
+      const doubledError = 2 * error;
+      if (doubledError >= deltaY && x !== end.column) {
+        error += deltaY;
+        x += stepX;
+        applyCellMark(state, y, x);
+      }
+      if (doubledError <= deltaX && y !== end.row) {
+        error += deltaX;
+        y += stepY;
+        applyCellMark(state, y, x);
+      }
+    }
+  }
+
   function paintStrokeCell(state, row, column) {
     if (row < 0 || column < 0) return;
     const changed = state.erase ? eraseCell(row, column) : paintCell(row, column);
@@ -1057,6 +1158,14 @@
     if (state.maze) {
       state.isStroke = true;
       paintMazeStrokeLine(state, state.last, current);
+      state.last = current;
+      updateStrokeSummary(state);
+      return;
+    }
+
+    if (state.layerMark) {
+      state.isStroke = true;
+      paintMarkStrokeLine(state, state.last, current);
       state.last = current;
       updateStrokeSummary(state);
       return;
@@ -1135,6 +1244,16 @@
       if (state.changed) scheduleSave(true);
       return;
     }
+    if (state.layerMark) {
+      if (!state.isStroke) return;
+      suppressClick = true;
+      window.setTimeout(() => {
+        suppressClick = false;
+      }, 0);
+      showStrokeSummary(state);
+      if (state.changed) scheduleSave(true);
+      return;
+    }
     if (!state.isStroke) return;
 
     suppressClick = true;
@@ -1146,6 +1265,13 @@
   }
 
   function getStrokeSummaryText(state, isActive) {
+    if (state.layerMark) {
+      const mark = CELL_MARKS.get(state.cellMark);
+      const label = mark ? mark.label : "マーク消去";
+      return isActive
+        ? `階層マーク: ${label} ${state.markCells.size}マス`
+        : `${state.markCells.size}マスに${label}を設定しました`;
+    }
     if (state.maze) {
       const count = state.mazeCells.size;
       return isActive
@@ -1488,7 +1614,7 @@
       saved &&
       Number.isInteger(saved.version) &&
       saved.version >= 2 &&
-      saved.version <= 10 &&
+      saved.version <= 11 &&
       Array.isArray(saved.cells);
     const paletteColors = new Set(PRESET_COLORS.map(({ value }) => value));
     if (saved && Array.isArray(saved.customColors)) {
@@ -1526,6 +1652,25 @@
         }) &&
         new Set(saved.mazeWalls).size === saved.mazeWalls.length
       );
+    const hasValidCellMarks = !saved ||
+      saved.cellMarks === undefined ||
+      (
+        Array.isArray(saved.cellMarks) &&
+        saved.cellMarks.length <= MAX_IMPORT_CELLS &&
+        saved.cellMarks.every((entry) => {
+          if (!Array.isArray(entry) || entry.length !== 2) return false;
+          const [coordinate, mark] = entry;
+          if (typeof coordinate !== "string" || !CELL_MARKS.has(mark)) return false;
+          const match = /^(\d+),(\d+)$/.exec(coordinate);
+          if (!match) return false;
+          const row = Number(match[1]);
+          const column = Number(match[2]);
+          return Number.isSafeInteger(row) && Number.isSafeInteger(column) &&
+            row < saved.rows && column < saved.columns;
+        }) &&
+        new Set(saved.cellMarks.map(([coordinate]) => coordinate)).size ===
+          saved.cellMarks.length
+      );
     return Boolean(
       saved &&
       Number.isSafeInteger(saved.rows) &&
@@ -1541,6 +1686,7 @@
           saved.centerColumn < saved.columns)) &&
       hasValidPaletteOrder &&
       hasValidMazeWalls &&
+      hasValidCellMarks &&
       (hasLegacyCells || hasColorCells)
     );
   }
@@ -1586,6 +1732,10 @@
     mazeWalls.clear();
     if (Array.isArray(saved.mazeWalls)) {
       saved.mazeWalls.forEach((edge) => mazeWalls.add(edge));
+    }
+    cellMarks.clear();
+    if (Array.isArray(saved.cellMarks)) {
+      saved.cellMarks.forEach(([coordinate, mark]) => cellMarks.set(coordinate, mark));
     }
     notesEditor.value = "";
     if (
@@ -1816,7 +1966,7 @@
 
   function snapshotCurrentState() {
     return {
-      version: 10,
+      version: 11,
       rows,
       columns,
       centerRow,
@@ -1830,6 +1980,7 @@
       customColors,
       paletteOrder,
       mazeWalls: Array.from(mazeWalls),
+      cellMarks: Array.from(cellMarks.entries()),
       cells: Array.from(filledCells.entries()).map(([coordinate, paint]) => [
         coordinate,
         paint.color,
@@ -2478,6 +2629,7 @@
   function resetCurrentState() {
     filledCells.clear();
     mazeWalls.clear();
+    cellMarks.clear();
     filledBounds = {
       minRow: -1,
       minColumn: -1,
@@ -2592,6 +2744,19 @@
 
     const row = Number(cell.dataset.row);
     const column = Number(cell.dataset.column);
+    if (layerMarkMode) {
+      const state = {
+        cellMark: selectedCellMark,
+        changed: false,
+        markCells: new Set(),
+      };
+      applyCellMark(state, row, column);
+      if (state.changed) {
+        showStrokeSummary({ ...state, layerMark: true });
+        scheduleSave(true);
+      }
+      return;
+    }
     if (mazeMode) {
       if (mazeDirection === "auto") {
         setSaveMessage("ドラッグして隣り合うマスの境界に壁を描きます", "saved");
@@ -2652,6 +2817,8 @@
       ruler: rulerMode,
       rectangle: rectangleMode,
       maze: mazeMode,
+      layerMark: layerMarkMode,
+      cellMark: selectedCellMark,
       mazeDirection,
       mazeWallAction,
       rectangleSizeMode,
@@ -2662,6 +2829,7 @@
       paintedCells: new Set(),
       erasedCells: new Set(),
       mazeCells: new Set(),
+      markCells: new Set(),
       erase: Boolean(existing) && (
         paintedCellMode === "classic" &&
         existing.color === activeColor &&
@@ -2744,9 +2912,11 @@
     if (rulerMode) {
       rectangleMode = false;
       mazeMode = false;
+      layerMarkMode = false;
       rectangleToggle.setAttribute("aria-pressed", "false");
       mazeToggle.setAttribute("aria-pressed", "false");
-      gridScroll.classList.remove("is-maze-mode");
+      layerMarkToggle.setAttribute("aria-pressed", "false");
+      gridScroll.classList.remove("is-maze-mode", "is-layer-mark-mode");
     }
   });
 
@@ -2756,9 +2926,11 @@
     if (rectangleMode) {
       rulerMode = false;
       mazeMode = false;
+      layerMarkMode = false;
       rulerToggle.setAttribute("aria-pressed", "false");
       mazeToggle.setAttribute("aria-pressed", "false");
-      gridScroll.classList.remove("is-ruler-mode", "is-maze-mode");
+      layerMarkToggle.setAttribute("aria-pressed", "false");
+      gridScroll.classList.remove("is-ruler-mode", "is-maze-mode", "is-layer-mark-mode");
     }
   });
 
@@ -2769,9 +2941,32 @@
     if (mazeMode) {
       rulerMode = false;
       rectangleMode = false;
+      layerMarkMode = false;
       rulerToggle.setAttribute("aria-pressed", "false");
       rectangleToggle.setAttribute("aria-pressed", "false");
-      gridScroll.classList.remove("is-ruler-mode");
+      layerMarkToggle.setAttribute("aria-pressed", "false");
+      gridScroll.classList.remove("is-ruler-mode", "is-layer-mark-mode");
+    }
+  });
+
+  layerMarkToggle.addEventListener("click", () => {
+    layerMarkMode = !layerMarkMode;
+    layerMarkToggle.setAttribute("aria-pressed", String(layerMarkMode));
+    gridScroll.classList.toggle("is-layer-mark-mode", layerMarkMode);
+    if (layerMarkMode) {
+      rulerMode = false;
+      rectangleMode = false;
+      mazeMode = false;
+      rulerToggle.setAttribute("aria-pressed", "false");
+      rectangleToggle.setAttribute("aria-pressed", "false");
+      mazeToggle.setAttribute("aria-pressed", "false");
+      gridScroll.classList.remove("is-ruler-mode", "is-maze-mode");
+    }
+  });
+
+  layerMarkValueSelect.addEventListener("change", () => {
+    if (CELL_MARK_VALUES.has(layerMarkValueSelect.value)) {
+      selectedCellMark = layerMarkValueSelect.value;
     }
   });
 
